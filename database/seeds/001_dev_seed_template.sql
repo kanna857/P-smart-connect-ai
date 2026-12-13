@@ -1,0 +1,15 @@
+-- =============================================================================
+-- SmartConnect AI - Seed Template (Phase 1)
+-- Note: Do NOT seed private contact data or dummy credentials into production.
+-- After creating a test user in Supabase Auth, replace <TEST_USER_UUID> below
+-- to test user-owned profile records in a local/staging Supabase instance.
+-- =============================================================================
+
+-- Example (uncomment only in local/staging after creating auth.users entry):
+-- INSERT INTO public.users (id, email, account_status, role)
+-- VALUES ('<TEST_USER_UUID>', 'demo@smartconnect.local', 'active', 'user')
+-- ON CONFLICT (id) DO NOTHING;
+--
+-- INSERT INTO public.user_profiles (user_id, full_name, device_contacts_consent)
+-- VALUES ('<TEST_USER_UUID>', 'Demo User', FALSE)
+-- ON CONFLICT (user_id) DO NOTHING;
