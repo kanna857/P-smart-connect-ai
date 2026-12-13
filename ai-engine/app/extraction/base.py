@@ -26,6 +26,10 @@ class StructuredContactExtractor(ABC):
         """Convert OCR text into structured contact fields."""
 
 
+# Canonical alias expected by consumers referencing ContactExtractor.
+ContactExtractor = StructuredContactExtractor
+
+
 class BasicTextExtractor(TextExtractor):
     """Deterministic line-splitter over OCR results."""
 

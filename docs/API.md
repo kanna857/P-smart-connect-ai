@@ -50,6 +50,14 @@ All unhandled or validation errors are normalized via centralized exception hand
 | `PATCH` | `/api/v1/profiles/me/privacy` | Bearer | Update `device_contacts_consent`, `marketing_opt_in`, `analytics_consent`, `profile_visibility_default` |
 | `POST` | `/api/v1/profiles/me/avatar` | Bearer | Upload JPEG/PNG/WEBP avatar (max 5 MB) to user-scoped `avatars` Storage folder |
 
+## Card Scans (Phase 3.1 — Camera & Gallery Capture Only, No OCR Yet)
+
+| Method | Path | Auth | Purpose |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/scans/upload` | Bearer | Upload original front (and optional back) JPEG/PNG card images (max 10 MB each) to private `{user_id}/{scan_id}/` storage and create `scanned_cards` (`pending`) + `scan_history` (`uploaded`) records |
+| `GET` | `/api/v1/scans` | Bearer | List authenticated user's captured card scans |
+| `GET` | `/api/v1/scans/{scan_id}` | Bearer | Fetch single owned card scan record |
+
 ## Role-Protected Administration (Phase 2 — `role = 'admin'`)
 
 | Method | Path | Auth | Purpose |
@@ -75,3 +83,31 @@ All unhandled or validation errors are normalized via centralized exception hand
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/public/profiles/{slug}` | Public | Fetch published card via `get_public_business_profile` RPC (hidden fields masked to `null`, `user_id` excluded) |
 | `GET` | `/api/v1/public/profiles/{slug}/vcf` | Public | Download privacy-filtered `.vcf` (`403` if `allow_vcf_download` is `false`) |
+
+
+## Phase 3.1 & 3.2 — Card Scanning, OCR & AI Extraction Endpoints
+
+| Method | Path | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/scans/upload` | Bearer | Upload JPEG/PNG front (+ optional back) business card images with SHA-256 deduplication |
+| `GET` | `/api/v1/scans` | Bearer | List user's scanned cards (RLS-owned) |
+| `GET` | `/api/v1/scans/{scan_id}` | Bearer | Get single owned scan metadata & status |
+| `POST` | `/api/v1/scans/{scan_id}/process` | Bearer | Start OCR + structured extraction (accepts optional client OCR lines; caches completed results unless `force_reprocess=true`) |
+| `POST` | `/api/v1/scans/{scan_id}/retry` | Bearer | Retry failed or completed scan processing and increment `retry_count` |
+| `GET` | `/api/v1/scans/{scan_id}/ocr` | Bearer | Retrieve raw OCR blocks, lines, warnings, and processing status |
+| `GET` | `/api/v1/scans/{scan_id}/extraction` | Bearer | Retrieve persisted structured contact extraction, validation issues, conflicts, and confidence scores |
+| `PATCH` | `/api/v1/scans/{scan_id}/extraction` | Bearer | Update/edit extracted contact fields prior to saving |
+| `GET` | `/api/v1/scans/{scan_id}/image/{side}` | Bearer | Generate short-lived signed URL for viewing original `front` or `back` scan image |
+
+
+## Phase 3.3 — Saved Contacts Vault, Duplicate Detection & VCF Export Endpoints
+
+| Method | Path | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/contacts/check-duplicates` | Bearer | Check normalized emails, phones, and name+company against owned saved contacts |
+| `POST` | `/api/v1/contacts` | Bearer | Verify confirmations and save contact (`duplicate_action`: `check`, `create_new`, `update_existing`, `merge_existing`) |
+| `GET` | `/api/v1/contacts` | Bearer | List user-owned contacts (`search`, `tag`, `recent_only`) |
+| `GET` | `/api/v1/contacts/{contact_id}` | Bearer | Get saved contact detail including linked front/back card scan flags |
+| `PATCH` | `/api/v1/contacts/{contact_id}` | Bearer | Edit saved contact, notes, tags, native link ID, or VCF privacy settings |
+| `DELETE` | `/api/v1/contacts/{contact_id}` | Bearer | Delete owned saved contact |
+| `GET` | `/api/v1/contacts/{contact_id}/vcf` | Bearer | Download privacy-filtered UTF-8 `.vcf` vCard (`share_*` query overrides supported) |

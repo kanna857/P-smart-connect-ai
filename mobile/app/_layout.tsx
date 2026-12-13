@@ -96,6 +96,8 @@ export default function RootLayout() {
             <Stack.Screen name="personal-profile" />
             <Stack.Screen name="privacy-settings" />
             <Stack.Screen name="business-profiles" />
+            <Stack.Screen name="scan-result/[scanId]" />
+            <Stack.Screen name="contact/[contactId]" />
             <Stack.Screen name="public/[slug]" />
           </Stack>
         </ErrorBoundary>

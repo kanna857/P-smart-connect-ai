@@ -50,8 +50,13 @@ class NotFoundError(AppError):
 
 
 class ConflictError(AppError):
-    def __init__(self, message: str = "Resource conflict.", code: str = "CONFLICT") -> None:
-        super().__init__(message, code=code, status_code=status.HTTP_409_CONFLICT)
+    def __init__(
+        self,
+        message: str = "Resource conflict.",
+        code: str = "CONFLICT",
+        details: Any = None,
+    ) -> None:
+        super().__init__(message, code=code, status_code=status.HTTP_409_CONFLICT, details=details)
 
 
 class ServiceUnavailableError(AppError):

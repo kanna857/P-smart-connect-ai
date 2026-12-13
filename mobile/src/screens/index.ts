@@ -1,5 +1,6 @@
 export { AssistantScreen } from './AssistantScreen';
 export { BusinessProfilesScreen } from './BusinessProfilesScreen';
+export { ContactDetailScreen } from './ContactDetailScreen';
 export { ContactsScreen } from './ContactsScreen';
 export { ForgotPasswordScreen } from './ForgotPasswordScreen';
 export { HomeScreen } from './HomeScreen';
@@ -10,6 +11,7 @@ export { PrivacySettingsScreen } from './PrivacySettingsScreen';
 export { ProfileScreen } from './ProfileScreen';
 export { PublicProfileScreen } from './PublicProfileScreen';
 export { RegisterScreen } from './RegisterScreen';
+export { ScanExtractionScreen } from './ScanExtractionScreen';
 export { ScannerScreen } from './ScannerScreen';
 export { SettingsScreen } from './SettingsScreen';
 export { VerifyEmailScreen } from './VerifyEmailScreen';

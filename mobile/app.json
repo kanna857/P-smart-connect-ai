@@ -9,10 +9,18 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.smartconnect.ai"
+      "bundleIdentifier": "com.smartconnect.ai",
+      "infoPlist": {
+        "NSCameraUsageDescription": "SmartConnect AI uses your camera to capture front and back photos of business cards.",
+        "NSPhotoLibraryUsageDescription": "SmartConnect AI accesses your photo library so you can import existing business card images.",
+        "NSContactsUsageDescription": "SmartConnect AI saves verified business card contacts to your address book only when you explicitly confirm."
+      }
     },
     "android": {
       "package": "com.smartconnect.ai",
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#0A1628",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -34,6 +42,27 @@
           "image": "./assets/images/splash-icon.png",
           "resizeMode": "contain",
           "backgroundColor": "#0A1628"
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "SmartConnect AI uses your camera to capture front and back photos of business cards.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SmartConnect AI accesses your photo library so you can import existing business card images.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "SmartConnect AI saves verified business card contacts to your address book only when you explicitly confirm."
         }
       ]
     ],

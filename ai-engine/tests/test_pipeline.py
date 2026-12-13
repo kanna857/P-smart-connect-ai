@@ -79,4 +79,4 @@ def test_ai_engine_health_endpoint() -> None:
     data = response.json()
     assert data["status"] == "healthy"
     assert data["paid_integrations_active"] is False
-    assert data["providers"]["ocr"] == "mock-ocr"
+    assert data["providers"]["ocr"] == "rapidocr-onnx"

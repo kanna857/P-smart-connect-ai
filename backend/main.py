@@ -16,7 +16,10 @@ from app.database.connection import DatabaseManager
 from app.database.supabase_client import SupabaseClientProvider
 from app.services.admin_service import AdminService
 from app.services.auth_service import AuthService
+from app.services.contact_service import ContactService
+from app.services.extraction_service import ExtractionService
 from app.services.profile_service import ProfileService
+from app.services.scan_service import ScanService
 from app.services.system_service import SystemService
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     supabase_provider = SupabaseClientProvider(settings)
     auth_service = AuthService(settings=settings, provider=supabase_provider)
     profile_service = ProfileService(provider=supabase_provider)
+    scan_service = ScanService(provider=supabase_provider)
+    extraction_service = ExtractionService(settings=settings, provider=supabase_provider)
+    contact_service = ContactService(provider=supabase_provider)
     admin_service = AdminService(provider=supabase_provider)
     system_service = SystemService(
         settings=settings,
@@ -65,6 +71,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.state.supabase_provider = supabase_provider
     app.state.auth_service = auth_service
     app.state.profile_service = profile_service
+    app.state.scan_service = scan_service
+    app.state.extraction_service = extraction_service
+    app.state.contact_service = contact_service
     app.state.admin_service = admin_service
     app.state.system_service = system_service
 

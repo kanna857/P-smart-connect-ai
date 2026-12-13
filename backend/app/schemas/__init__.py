@@ -18,6 +18,20 @@ from app.schemas.business_profile import (
     BusinessProfileUpdateRequest,
     PublicBusinessProfileResponse,
 )
+from app.schemas.contact import (
+    DuplicateCheckRequest,
+    DuplicateCheckResponse,
+    SavedContactCreateRequest,
+    SavedContactResponse,
+    SavedContactUpdateRequest,
+)
+from app.schemas.extraction import (
+    ExtractedContactResponse,
+    OCRResultsResponse,
+    ProcessScanRequest,
+    UpdateExtractedContactRequest,
+)
+from app.schemas.scan import ScannedCardResponse
 from app.schemas.profile import (
     OnboardingUpdateRequest,
     PersonalProfileResponse,
@@ -39,19 +53,29 @@ __all__ = [
     "BusinessProfileResponse",
     "BusinessProfileUpdateRequest",
     "DependencyCheck",
+    "DuplicateCheckRequest",
+    "DuplicateCheckResponse",
+    "ExtractedContactResponse",
     "ForgotPasswordRequest",
     "HealthResponse",
     "LoginRequest",
     "MessageResponse",
+    "OCRResultsResponse",
     "OnboardingUpdateRequest",
     "PersonalProfileResponse",
     "PersonalProfileUpdateRequest",
     "PrivacySettingsUpdateRequest",
+    "ProcessScanRequest",
     "PublicBusinessProfileResponse",
     "PublicConfigResponse",
     "RefreshSessionRequest",
     "RegisterRequest",
     "ResendVerificationRequest",
     "ResetPasswordRequest",
+    "SavedContactCreateRequest",
+    "SavedContactResponse",
+    "SavedContactUpdateRequest",
+    "ScannedCardResponse",
     "StatusResponse",
+    "UpdateExtractedContactRequest",
 ]

@@ -160,8 +160,22 @@ CREATE TABLE IF NOT EXISTS public.scanned_cards (
     user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     storage_bucket TEXT NOT NULL DEFAULT 'scanned-cards',
     storage_path TEXT NOT NULL,
-    mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
-    file_size_bytes INTEGER CHECK (file_size_bytes IS NULL OR file_size_bytes > 0),
+    mime_type TEXT NOT NULL DEFAULT 'image/jpeg'
+        CHECK (mime_type IN ('image/jpeg', 'image/png')),
+    file_size_bytes INTEGER CHECK (file_size_bytes IS NULL OR (file_size_bytes > 0 AND file_size_bytes <= 10485760)),
+    back_storage_path TEXT,
+    back_mime_type TEXT CHECK (back_mime_type IS NULL OR back_mime_type IN ('image/jpeg', 'image/png')),
+    back_file_size_bytes INTEGER CHECK (back_file_size_bytes IS NULL OR (back_file_size_bytes > 0 AND back_file_size_bytes <= 10485760)),
+    capture_source TEXT NOT NULL DEFAULT 'camera'
+        CHECK (capture_source IN ('camera', 'gallery', 'mixed')),
+    front_width_px INTEGER,
+    front_height_px INTEGER,
+    back_width_px INTEGER,
+    back_height_px INTEGER,
+    image_sha256 TEXT,
+    back_image_sha256 TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    last_processed_at TIMESTAMPTZ,
     processing_status TEXT NOT NULL DEFAULT 'pending'
         CHECK (processing_status IN ('pending', 'processing', 'completed', 'failed')),
     ocr_provider TEXT,
@@ -194,11 +208,23 @@ CREATE TABLE IF NOT EXISTS public.extracted_contacts (
     phones JSONB NOT NULL DEFAULT '[]'::jsonb,
     websites JSONB NOT NULL DEFAULT '[]'::jsonb,
     address TEXT,
+    linkedin_url TEXT,
+    social_links JSONB NOT NULL DEFAULT '[]'::jsonb,
+    company_tagline TEXT,
+    additional_info JSONB NOT NULL DEFAULT '[]'::jsonb,
     raw_ocr_text TEXT,
+    ocr_blocks JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ocr_warnings JSONB NOT NULL DEFAULT '[]'::jsonb,
+    validation_issues JSONB NOT NULL DEFAULT '[]'::jsonb,
+    conflicts JSONB NOT NULL DEFAULT '[]'::jsonb,
     field_confidence JSONB NOT NULL DEFAULT '{}'::jsonb,
     overall_confidence NUMERIC(4, 3) CHECK (
         overall_confidence IS NULL OR (overall_confidence >= 0.0 AND overall_confidence <= 1.0)
     ),
+    overall_confidence_level TEXT NOT NULL DEFAULT 'low'
+        CHECK (overall_confidence_level IN ('high', 'medium', 'low')),
+    ocr_provider TEXT,
+    extraction_provider TEXT,
     review_status TEXT NOT NULL DEFAULT 'unreviewed'
         CHECK (review_status IN ('unreviewed', 'confirmed', 'discarded')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -219,17 +245,35 @@ CREATE TABLE IF NOT EXISTS public.saved_contacts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     extracted_contact_id UUID REFERENCES public.extracted_contacts(id) ON DELETE SET NULL,
+    scanned_card_id UUID REFERENCES public.scanned_cards(id) ON DELETE SET NULL,
     full_name TEXT NOT NULL,
+    first_name TEXT,
+    last_name TEXT,
     job_title TEXT,
     company_name TEXT,
+    company_tagline TEXT,
     primary_email TEXT,
     primary_phone TEXT,
+    emails TEXT[] NOT NULL DEFAULT '{}',
+    phones TEXT[] NOT NULL DEFAULT '{}',
+    normalized_emails TEXT[] NOT NULL DEFAULT '{}',
+    normalized_phones TEXT[] NOT NULL DEFAULT '{}',
     website_url TEXT,
+    websites TEXT[] NOT NULL DEFAULT '{}',
     address TEXT,
+    linkedin_url TEXT,
+    social_links TEXT[] NOT NULL DEFAULT '{}',
     notes TEXT,
     tags TEXT[] NOT NULL DEFAULT '{}',
     source TEXT NOT NULL DEFAULT 'card_scan'
         CHECK (source IN ('card_scan', 'manual_entry', 'exchange')),
+    native_contact_id TEXT,
+    confirmed_fields JSONB NOT NULL DEFAULT '{}'::jsonb,
+    share_email_in_vcf BOOLEAN NOT NULL DEFAULT TRUE,
+    share_phone_in_vcf BOOLEAN NOT NULL DEFAULT TRUE,
+    share_company_in_vcf BOOLEAN NOT NULL DEFAULT TRUE,
+    share_address_in_vcf BOOLEAN NOT NULL DEFAULT TRUE,
+    share_notes_in_vcf BOOLEAN NOT NULL DEFAULT FALSE,
     is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -241,6 +285,17 @@ CREATE INDEX IF NOT EXISTS idx_saved_contacts_user_id_company
     ON public.saved_contacts(user_id, company_name);
 CREATE INDEX IF NOT EXISTS idx_saved_contacts_tags
     ON public.saved_contacts USING GIN(tags);
+CREATE INDEX IF NOT EXISTS idx_saved_contacts_scanned_card_id
+    ON public.saved_contacts(scanned_card_id);
+CREATE INDEX IF NOT EXISTS idx_saved_contacts_norm_emails
+    ON public.saved_contacts USING GIN(normalized_emails);
+CREATE INDEX IF NOT EXISTS idx_saved_contacts_norm_phones
+    ON public.saved_contacts USING GIN(normalized_phones);
+CREATE INDEX IF NOT EXISTS idx_saved_contacts_user_created_desc
+    ON public.saved_contacts(user_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_contacts_unique_extraction
+    ON public.saved_contacts(user_id, extracted_contact_id)
+    WHERE extracted_contact_id IS NOT NULL;
 
 CREATE TRIGGER trg_saved_contacts_updated_at
     BEFORE UPDATE ON public.saved_contacts
@@ -409,3 +464,20 @@ DROP POLICY IF EXISTS "avatars_user_update" ON storage.objects;
 CREATE POLICY "avatars_user_update" ON storage.objects FOR UPDATE TO authenticated USING (bucket_id = 'avatars' AND (storage.foldername(name))[1] = auth.uid()::text) WITH CHECK (bucket_id = 'avatars' AND (storage.foldername(name))[1] = auth.uid()::text);
 DROP POLICY IF EXISTS "avatars_user_delete" ON storage.objects;
 CREATE POLICY "avatars_user_delete" ON storage.objects FOR DELETE TO authenticated USING (bucket_id = 'avatars' AND (storage.foldername(name))[1] = auth.uid()::text);
+
+-- Scanned cards private storage bucket & user-scoped RLS
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('scanned-cards', 'scanned-cards', FALSE, 10485760, ARRAY['image/jpeg', 'image/png'])
+ON CONFLICT (id) DO UPDATE SET
+    public = EXCLUDED.public,
+    file_size_limit = EXCLUDED.file_size_limit,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+DROP POLICY IF EXISTS "scanned_cards_storage_select_own" ON storage.objects;
+CREATE POLICY "scanned_cards_storage_select_own" ON storage.objects FOR SELECT TO authenticated USING (bucket_id = 'scanned-cards' AND (storage.foldername(name))[1] = auth.uid()::text);
+DROP POLICY IF EXISTS "scanned_cards_storage_insert_own" ON storage.objects;
+CREATE POLICY "scanned_cards_storage_insert_own" ON storage.objects FOR INSERT TO authenticated WITH CHECK (bucket_id = 'scanned-cards' AND (storage.foldername(name))[1] = auth.uid()::text);
+DROP POLICY IF EXISTS "scanned_cards_storage_update_own" ON storage.objects;
+CREATE POLICY "scanned_cards_storage_update_own" ON storage.objects FOR UPDATE TO authenticated USING (bucket_id = 'scanned-cards' AND (storage.foldername(name))[1] = auth.uid()::text) WITH CHECK (bucket_id = 'scanned-cards' AND (storage.foldername(name))[1] = auth.uid()::text);
+DROP POLICY IF EXISTS "scanned_cards_storage_delete_own" ON storage.objects;
+CREATE POLICY "scanned_cards_storage_delete_own" ON storage.objects FOR DELETE TO authenticated USING (bucket_id = 'scanned-cards' AND (storage.foldername(name))[1] = auth.uid()::text);

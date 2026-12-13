@@ -2,7 +2,12 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 
-import type { BusinessProfile, PublicBusinessProfile } from '@/src/types/api';
+import type {
+  BusinessProfile,
+  PublicBusinessProfile,
+  SavedContactRecord,
+  VcfPrivacyOptions,
+} from '@/src/types/api';
 
 function escapeVcf(value: string): string {
   return value
@@ -84,18 +89,11 @@ export function buildVcfContent(
   return `${lines.join('\r\n')}\r\n`;
 }
 
-export async function exportBusinessCardVcf(
-  profile: BusinessProfile | PublicBusinessProfile,
-  respectPrivacy = false
+async function deliverVcfFile(
+  filename: string,
+  content: string,
+  dialogTitle: string
 ): Promise<{ filename: string; shared: boolean }> {
-  const safeBase = (profile.public_slug || profile.display_name)
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  const filename = `${safeBase || 'contact'}.vcf`;
-  const content = buildVcfContent(profile, respectPrivacy);
-
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const blob = new Blob([content], { type: 'text/vcard;charset=utf-8' });
@@ -124,11 +122,111 @@ export async function exportBusinessCardVcf(
   if (canShare) {
     await Sharing.shareAsync(fileUri, {
       mimeType: 'text/vcard',
-      dialogTitle: `Share ${profile.display_name} Contact Card`,
+      dialogTitle,
       UTI: 'public.vcard',
     });
     return { filename, shared: true };
   }
 
   return { filename, shared: false };
+}
+
+export async function exportBusinessCardVcf(
+  profile: BusinessProfile | PublicBusinessProfile,
+  respectPrivacy = false
+): Promise<{ filename: string; shared: boolean }> {
+  const safeBase = (profile.public_slug || profile.display_name)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const filename = `${safeBase || 'contact'}.vcf`;
+  const content = buildVcfContent(profile, respectPrivacy);
+  return deliverVcfFile(filename, content, `Share ${profile.display_name} Contact Card`);
+}
+
+export function buildSavedContactVcfContent(
+  contact: SavedContactRecord,
+  privacy?: Partial<VcfPrivacyOptions>
+): string {
+  const includeEmail = privacy?.share_email_in_vcf ?? contact.share_email_in_vcf;
+  const includePhone = privacy?.share_phone_in_vcf ?? contact.share_phone_in_vcf;
+  const includeCompany = privacy?.share_company_in_vcf ?? contact.share_company_in_vcf;
+  const includeAddress = privacy?.share_address_in_vcf ?? contact.share_address_in_vcf;
+  const includeNotes = privacy?.share_notes_in_vcf ?? contact.share_notes_in_vcf;
+
+  const fallbackParts = splitName(contact.full_name);
+  const first = (contact.first_name ?? fallbackParts.first).trim();
+  const last = (contact.last_name ?? fallbackParts.last).trim();
+
+  const lines = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    `FN;CHARSET=UTF-8:${escapeVcf(contact.full_name)}`,
+    `N;CHARSET=UTF-8:${escapeVcf(last)};${escapeVcf(first)};;;`,
+  ];
+
+  if (includeCompany) {
+    if (contact.company_name) lines.push(`ORG;CHARSET=UTF-8:${escapeVcf(contact.company_name)}`);
+    if (contact.job_title) lines.push(`TITLE;CHARSET=UTF-8:${escapeVcf(contact.job_title)}`);
+  }
+
+  if (includePhone) {
+    const phones = contact.phones.length > 0 ? contact.phones : contact.primary_phone ? [contact.primary_phone] : [];
+    phones.forEach((phone, idx) => {
+      if (phone.trim()) {
+        lines.push(`TEL;TYPE=${idx === 0 ? 'WORK,VOICE' : 'CELL,VOICE'}:${escapeVcf(phone.trim())}`);
+      }
+    });
+  }
+
+  if (includeEmail) {
+    const emails = contact.emails.length > 0 ? contact.emails : contact.primary_email ? [contact.primary_email] : [];
+    emails.forEach((email, idx) => {
+      if (email.trim()) {
+        lines.push(`EMAIL;TYPE=${idx === 0 ? 'INTERNET,WORK' : 'INTERNET'}:${escapeVcf(email.trim())}`);
+      }
+    });
+  }
+
+  if (includeAddress && contact.address) {
+    lines.push(`ADR;TYPE=WORK;CHARSET=UTF-8:;;${escapeVcf(contact.address)};;;;`);
+  }
+
+  contact.websites.forEach((site) => {
+    if (site.trim()) lines.push(`URL:${escapeVcf(site.trim())}`);
+  });
+  if (contact.linkedin_url) {
+    lines.push(`URL;TYPE=LinkedIn:${escapeVcf(contact.linkedin_url)}`);
+  }
+
+  if (includeNotes && (contact.notes || contact.tags.length > 0)) {
+    const noteParts = [
+      ...(contact.notes ? [contact.notes] : []),
+      ...(contact.tags.length > 0 ? [`Tags: ${contact.tags.join(', ')}`] : []),
+    ];
+    lines.push(`NOTE;CHARSET=UTF-8:${escapeVcf(noteParts.join(' | '))}`);
+  }
+
+  lines.push('PRODID:-//SmartConnect AI//Saved Contact Vault//EN');
+  lines.push('END:VCARD');
+  return `${lines.join('\r\n')}\r\n`;
+}
+
+export async function exportSavedContactVcf(
+  contact: SavedContactRecord,
+  vcfContent?: string,
+  privacy?: Partial<VcfPrivacyOptions>
+): Promise<{ filename: string; shared: boolean }> {
+  const safeBase = contact.full_name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const filename = `${safeBase || 'contact'}.vcf`;
+  const payload =
+    vcfContent && vcfContent.includes('BEGIN:VCARD')
+      ? vcfContent
+      : buildSavedContactVcfContent(contact, privacy);
+  return deliverVcfFile(filename, payload, `Share ${contact.full_name} Contact Card`);
 }

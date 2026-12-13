@@ -1,7 +1,9 @@
 export { BusinessCardPreview } from './BusinessCardPreview';
 export { Button } from './Button';
 export { Card } from './Card';
+export { DuplicateResolutionModal } from './DuplicateResolutionModal';
 export { ErrorBoundary } from './ErrorBoundary';
+export { ScannerCameraModal } from './ScannerCameraModal';
 export { ScreenContainer } from './ScreenContainer';
 export { EmptyStateView, ErrorView, LoadingView } from './StateViews';
 export { StatusBadge } from './StatusBadge';
