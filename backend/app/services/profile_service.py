@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from app.core.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.core.security import AuthenticatedUser
@@ -156,11 +157,24 @@ class ProfileService:
         object_path = f"{user.id}/avatar.{ext}"
         client = self._provider.get_user_client(user.access_token)
         bucket = client.storage.from_("avatars")
-        bucket.upload(
-            path=object_path,
-            file=content,
-            file_options={"content-type": mime, "upsert": "true"},
-        )
+        try:
+            bucket.upload(
+                path=object_path,
+                file=content,
+                file_options={"content-type": mime, "upsert": "false"},
+            )
+        except Exception as upload_exc:
+            msg = str(upload_exc).lower()
+            if "already exists" in msg or "duplicate" in msg or "409" in msg:
+                # Replace without relying on storage.objects SELECT-based upsert when listing is disabled
+                object_path = f"{user.id}/avatar-{uuid4().hex[:8]}.{ext}"
+                bucket.upload(
+                    path=object_path,
+                    file=content,
+                    file_options={"content-type": mime, "upsert": "false"},
+                )
+            else:
+                raise
         public_url = bucket.get_public_url(object_path)
 
         self.get_personal_profile(user)
