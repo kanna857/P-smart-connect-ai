@@ -13,6 +13,10 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.database.connection import DatabaseManager
+from app.database.supabase_client import SupabaseClientProvider
+from app.services.admin_service import AdminService
+from app.services.auth_service import AuthService
+from app.services.profile_service import ProfileService
 from app.services.system_service import SystemService
 
 logger = logging.getLogger(__name__)
@@ -24,6 +28,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     configure_logging(settings.log_level)
 
     db_manager = DatabaseManager(settings)
+    supabase_provider = SupabaseClientProvider(settings)
+    auth_service = AuthService(settings=settings, provider=supabase_provider)
+    profile_service = ProfileService(provider=supabase_provider)
+    admin_service = AdminService(provider=supabase_provider)
     system_service = SystemService(
         settings=settings,
         db_manager=db_manager,
@@ -54,6 +62,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     app.state.settings = settings
     app.state.db_manager = db_manager
+    app.state.supabase_provider = supabase_provider
+    app.state.auth_service = auth_service
+    app.state.profile_service = profile_service
+    app.state.admin_service = admin_service
     app.state.system_service = system_service
 
     app.add_middleware(

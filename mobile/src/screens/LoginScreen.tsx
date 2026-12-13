@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -7,9 +7,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 
 import { Button, Card, ScreenContainer, StatusBadge, TextField } from '@/src/components';
-import { COLORS, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
+import { isSupabaseConfigured } from '@/src/constants/env';
+import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
 import { ROUTES } from '@/src/navigation/routes';
-import { useAppStore } from '@/src/store/useAppStore';
+import { authService } from '@/src/services/authService';
+import { profileService } from '@/src/services/profileService';
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid email address'),
@@ -20,7 +22,9 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 
 export function LoginScreen() {
   const router = useRouter();
-  const enterPreviewMode = useAppStore((s) => s.enterPreviewMode);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [needsVerificationEmail, setNeedsVerificationEmail] = useState<string | null>(null);
+  const supabaseReady = isSupabaseConfigured();
 
   const {
     control,
@@ -31,10 +35,28 @@ export function LoginScreen() {
     defaultValues: { email: '', password: '' },
   });
 
-  const onSubmit = (values: LoginFormValues) => {
-    const displayName = values.email.split('@')[0] || 'Alex Mercer';
-    enterPreviewMode(displayName);
-    router.replace(ROUTES.TABS_HOME);
+  const onSubmit = async (values: LoginFormValues) => {
+    setAuthError(null);
+    setNeedsVerificationEmail(null);
+    try {
+      await authService.login({ email: values.email, password: values.password });
+      try {
+        const profile = await profileService.getPersonalProfile();
+        if (!profile.onboarding_completed) {
+          router.replace(ROUTES.ONBOARDING);
+          return;
+        }
+      } catch {
+        // Backend may be offline while Supabase Auth succeeded; proceed to Home.
+      }
+      router.replace(ROUTES.TABS_HOME);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to sign in.';
+      setAuthError(message);
+      if (message.toLowerCase().includes('email not confirmed')) {
+        setNeedsVerificationEmail(values.email.trim());
+      }
+    }
   };
 
   return (
@@ -47,16 +69,38 @@ export function LoginScreen() {
           icon={<Ionicons name="arrow-back" size={18} color={COLORS.blue600} />}
           style={styles.backBtn}
         />
-        <StatusBadge label="Phase 1 Auth Placeholder" tone="warning" />
+        <StatusBadge
+          label={supabaseReady ? 'Supabase Auth Ready' : 'Supabase Not Configured'}
+          tone={supabaseReady ? 'success' : 'warning'}
+        />
       </View>
 
       <View style={styles.titleBlock}>
         <Text style={styles.title}>Welcome back</Text>
         <Text style={styles.subtitle}>
-          Sign in UI & Zod validation are active. Live Supabase authentication will be
-          connected in Phase 2.
+          Sign in with your verified SmartConnect AI account. Sessions are stored in
+          encrypted device storage.
         </Text>
       </View>
+
+      {authError ? (
+        <Card style={styles.errorCard}>
+          <Text style={styles.errorTitle}>Sign-in failed</Text>
+          <Text style={styles.errorBody}>{authError}</Text>
+          {needsVerificationEmail ? (
+            <Button
+              title="Resend Verification Email"
+              variant="outline"
+              onPress={() =>
+                router.push({
+                  pathname: ROUTES.VERIFY_EMAIL,
+                  params: { email: needsVerificationEmail },
+                })
+              }
+            />
+          ) : null}
+        </Card>
+      ) : null}
 
       <Card style={styles.formCard}>
         <Controller
@@ -93,7 +137,14 @@ export function LoginScreen() {
         />
 
         <Button
-          title="Continue to Dashboard Preview"
+          title="Forgot Password?"
+          onPress={() => router.push(ROUTES.FORGOT_PASSWORD)}
+          variant="ghost"
+          style={styles.forgotBtn}
+        />
+
+        <Button
+          title="Sign In"
           onPress={handleSubmit(onSubmit)}
           loading={isSubmitting}
           variant="primary"
@@ -134,8 +185,28 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.body,
     color: COLORS.textSecondary,
   },
+  errorCard: {
+    backgroundColor: COLORS.errorSoft,
+    borderColor: '#FECACA',
+    borderRadius: RADII.md,
+    gap: SPACING.sm,
+  },
+  errorTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#991B1B',
+  },
+  errorBody: {
+    ...TYPOGRAPHY.caption,
+    color: '#B91C1C',
+  },
   formCard: {
-    gap: SPACING.lg,
+    gap: SPACING.md,
+  },
+  forgotBtn: {
+    alignSelf: 'flex-end',
+    minHeight: 34,
+    paddingHorizontal: 0,
   },
   footerRow: {
     flexDirection: 'row',

@@ -38,14 +38,27 @@ CREATE TABLE IF NOT EXISTS public.user_profiles (
     user_id UUID NOT NULL UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
     full_name TEXT,
     avatar_url TEXT,
+    phone TEXT,
+    bio TEXT,
     locale TEXT NOT NULL DEFAULT 'en',
     timezone TEXT NOT NULL DEFAULT 'UTC',
     device_contacts_consent BOOLEAN NOT NULL DEFAULT FALSE,
     device_contacts_consent_at TIMESTAMPTZ,
+    onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE,
+    onboarding_step TEXT NOT NULL DEFAULT 'welcome'
+        CHECK (onboarding_step IN ('welcome', 'profile', 'business_card', 'privacy', 'completed')),
+    onboarding_completed_at TIMESTAMPTZ,
+    marketing_opt_in BOOLEAN NOT NULL DEFAULT FALSE,
+    analytics_consent BOOLEAN NOT NULL DEFAULT FALSE,
+    profile_visibility_default TEXT NOT NULL DEFAULT 'private'
+        CHECK (profile_visibility_default IN ('private', 'public')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT chk_consent_timestamp CHECK (
         (device_contacts_consent = FALSE) OR (device_contacts_consent_at IS NOT NULL)
+    ),
+    CONSTRAINT chk_onboarding_completed_at CHECK (
+        (onboarding_completed = FALSE) OR (onboarding_completed_at IS NOT NULL)
     )
 );
 
@@ -73,6 +86,8 @@ CREATE TRIGGER on_auth_user_created
     AFTER INSERT ON auth.users
     FOR EACH ROW EXECUTE FUNCTION public.handle_new_auth_user();
 
+REVOKE ALL ON FUNCTION public.handle_new_auth_user() FROM PUBLIC;
+
 CREATE INDEX IF NOT EXISTS idx_user_profiles_user_id ON public.user_profiles(user_id);
 
 CREATE TRIGGER trg_user_profiles_updated_at
@@ -87,20 +102,53 @@ CREATE TABLE IF NOT EXISTS public.business_profiles (
     display_name TEXT NOT NULL,
     job_title TEXT,
     company_name TEXT,
+    department TEXT,
+    office_location TEXT,
     work_email TEXT,
     work_phone TEXT,
     website_url TEXT,
     linkedin_url TEXT,
     bio TEXT,
     is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    public_slug TEXT,
+    is_public BOOLEAN NOT NULL DEFAULT FALSE,
+    card_theme TEXT NOT NULL DEFAULT 'navy'
+        CHECK (card_theme IN ('navy', 'electric_blue', 'slate', 'light')),
+    accent_color TEXT NOT NULL DEFAULT '#2563EB'
+        CHECK (accent_color ~ '^#[0-9A-Fa-f]{6}$'),
+    layout_style TEXT NOT NULL DEFAULT 'modern'
+        CHECK (layout_style IN ('modern', 'classic', 'minimal')),
+    font_style TEXT NOT NULL DEFAULT 'modern_sans'
+        CHECK (font_style IN ('modern_sans', 'classic_serif', 'mono_tech')),
+    brand_tagline TEXT,
+    logo_url TEXT,
+    show_email BOOLEAN NOT NULL DEFAULT TRUE,
+    show_phone BOOLEAN NOT NULL DEFAULT TRUE,
+    show_website BOOLEAN NOT NULL DEFAULT TRUE,
+    show_linkedin BOOLEAN NOT NULL DEFAULT TRUE,
+    show_bio BOOLEAN NOT NULL DEFAULT TRUE,
+    show_company BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_vcf_download BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_public_slug_format CHECK (
+        public_slug IS NULL OR public_slug ~ '^[a-z0-9][a-z0-9-]{2,48}[a-z0-9]$'
+    ),
+    CONSTRAINT chk_public_requires_slug CHECK (
+        (is_public = FALSE) OR (public_slug IS NOT NULL)
+    )
 );
 
 CREATE INDEX IF NOT EXISTS idx_business_profiles_user_id ON public.business_profiles(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_business_profiles_one_default
     ON public.business_profiles(user_id)
     WHERE is_default = TRUE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_business_profiles_public_slug
+    ON public.business_profiles(LOWER(public_slug))
+    WHERE public_slug IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_business_profiles_public_lookup
+    ON public.business_profiles(LOWER(public_slug))
+    WHERE public_slug IS NOT NULL AND is_public = TRUE;
 
 CREATE TRIGGER trg_business_profiles_updated_at
     BEFORE UPDATE ON public.business_profiles
@@ -283,3 +331,81 @@ CREATE POLICY "saved_contacts_delete_own" ON public.saved_contacts FOR DELETE TO
 
 CREATE POLICY "scan_history_select_own" ON public.scan_history FOR SELECT TO authenticated USING (user_id = auth.uid());
 CREATE POLICY "scan_history_insert_own" ON public.scan_history FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid() AND EXISTS (SELECT 1 FROM public.scanned_cards sc WHERE sc.id = scanned_card_id AND sc.user_id = auth.uid()));
+
+DROP FUNCTION IF EXISTS public.get_public_business_profile(TEXT);
+
+CREATE OR REPLACE FUNCTION public.get_public_business_profile(p_slug TEXT)
+RETURNS TABLE (
+    id UUID,
+    public_slug TEXT,
+    display_name TEXT,
+    job_title TEXT,
+    company_name TEXT,
+    department TEXT,
+    office_location TEXT,
+    work_email TEXT,
+    work_phone TEXT,
+    website_url TEXT,
+    linkedin_url TEXT,
+    bio TEXT,
+    card_theme TEXT,
+    accent_color TEXT,
+    layout_style TEXT,
+    font_style TEXT,
+    brand_tagline TEXT,
+    logo_url TEXT,
+    allow_vcf_download BOOLEAN,
+    updated_at TIMESTAMPTZ
+)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT
+        bp.id,
+        bp.public_slug,
+        bp.display_name,
+        bp.job_title,
+        CASE WHEN bp.show_company THEN bp.company_name ELSE NULL END AS company_name,
+        CASE WHEN bp.show_company THEN bp.department ELSE NULL END AS department,
+        CASE WHEN bp.show_company THEN bp.office_location ELSE NULL END AS office_location,
+        CASE WHEN bp.show_email THEN bp.work_email ELSE NULL END AS work_email,
+        CASE WHEN bp.show_phone THEN bp.work_phone ELSE NULL END AS work_phone,
+        CASE WHEN bp.show_website THEN bp.website_url ELSE NULL END AS website_url,
+        CASE WHEN bp.show_linkedin THEN bp.linkedin_url ELSE NULL END AS linkedin_url,
+        CASE WHEN bp.show_bio THEN bp.bio ELSE NULL END AS bio,
+        bp.card_theme,
+        bp.accent_color,
+        bp.layout_style,
+        bp.font_style,
+        CASE WHEN bp.show_company THEN bp.brand_tagline ELSE NULL END AS brand_tagline,
+        CASE WHEN bp.show_company THEN bp.logo_url ELSE NULL END AS logo_url,
+        bp.allow_vcf_download,
+        bp.updated_at
+    FROM public.business_profiles bp
+    WHERE bp.is_public = TRUE
+      AND bp.public_slug IS NOT NULL
+      AND LOWER(bp.public_slug) = LOWER(TRIM(p_slug))
+    LIMIT 1;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_public_business_profile(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_public_business_profile(TEXT) TO anon, authenticated;
+
+-- Avatars storage bucket & user-scoped RLS
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('avatars', 'avatars', TRUE, 5242880, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO UPDATE SET
+    public = EXCLUDED.public,
+    file_size_limit = EXCLUDED.file_size_limit,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+DROP POLICY IF EXISTS "avatars_public_read" ON storage.objects;
+CREATE POLICY "avatars_public_read" ON storage.objects FOR SELECT USING (bucket_id = 'avatars');
+DROP POLICY IF EXISTS "avatars_user_insert" ON storage.objects;
+CREATE POLICY "avatars_user_insert" ON storage.objects FOR INSERT TO authenticated WITH CHECK (bucket_id = 'avatars' AND (storage.foldername(name))[1] = auth.uid()::text);
+DROP POLICY IF EXISTS "avatars_user_update" ON storage.objects;
+CREATE POLICY "avatars_user_update" ON storage.objects FOR UPDATE TO authenticated USING (bucket_id = 'avatars' AND (storage.foldername(name))[1] = auth.uid()::text) WITH CHECK (bucket_id = 'avatars' AND (storage.foldername(name))[1] = auth.uid()::text);
+DROP POLICY IF EXISTS "avatars_user_delete" ON storage.objects;
+CREATE POLICY "avatars_user_delete" ON storage.objects FOR DELETE TO authenticated USING (bucket_id = 'avatars' AND (storage.foldername(name))[1] = auth.uid()::text);

@@ -66,18 +66,19 @@ class SystemService:
         )
 
     def get_status(self) -> StatusResponse:
-        """Return runtime status and Phase 1 feature availability."""
+        """Return runtime status and active capability availability."""
         return StatusResponse(
             service="smartconnect-backend",
             version=self._settings.app_version,
             environment=self._settings.app_env,
-            phase="phase-1-foundation",
+            phase="phase-2-auth-profiles",
             python_version=platform.python_version(),
             ready=True,
             capabilities={
                 "health_check": True,
                 "swagger_docs": True,
-                "authentication": False,
+                "authentication": self._settings.has_supabase_config,
+                "profiles_and_vcf": True,
                 "card_scanning": False,
                 "database_connected": self._db_manager.check_connection().status == "connected",
             },

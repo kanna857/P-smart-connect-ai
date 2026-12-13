@@ -5,15 +5,30 @@ import { useRouter } from 'expo-router';
 
 import { Button, Card, ScreenContainer, StatusBadge } from '@/src/components';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
+import { useBusinessProfiles, usePersonalProfile } from '@/src/hooks/useProfiles';
 import { ROUTES } from '@/src/navigation/routes';
+import { authService } from '@/src/services/authService';
 import { useAppStore } from '@/src/store/useAppStore';
+import { useAuthStore } from '@/src/store/useAuthStore';
 
 export function ProfileScreen() {
   const router = useRouter();
-  const displayName = useAppStore((s) => s.previewDisplayName);
+  const previewName = useAppStore((s) => s.previewDisplayName);
   const exitPreviewMode = useAppStore((s) => s.exitPreviewMode);
+  const authUser = useAuthStore((s) => s.user);
+  const { data: personalProfile } = usePersonalProfile();
+  const { data: businessProfiles } = useBusinessProfiles();
 
-  const handleReturnToWelcome = () => {
+  const displayName =
+    personalProfile?.full_name ||
+    (authUser?.user_metadata?.full_name as string | undefined) ||
+    authUser?.email ||
+    previewName;
+
+  const handleSignOut = async () => {
+    if (authUser) {
+      await authService.logout();
+    }
     exitPreviewMode();
     router.replace(ROUTES.WELCOME);
   };
@@ -22,7 +37,10 @@ export function ProfileScreen() {
     <ScreenContainer>
       <View style={styles.headerRow}>
         <Text style={styles.title}>Profile</Text>
-        <StatusBadge label="Preview Identity" tone="blue" />
+        <StatusBadge
+          label={authUser ? 'Authenticated Session' : 'Guest Preview'}
+          tone={authUser ? 'success' : 'blue'}
+        />
       </View>
 
       <Card variant="navy" style={styles.businessCard}>
@@ -34,32 +52,54 @@ export function ProfileScreen() {
           </View>
           <View style={styles.identity}>
             <Text style={styles.cardName}>{displayName}</Text>
-            <Text style={styles.cardRole}>Digital Business Profile (Placeholder)</Text>
+            <Text style={styles.cardRole}>
+              {authUser?.email ?? 'Sign in to sync Supabase profile & cards'}
+            </Text>
           </View>
         </View>
         <Text style={styles.cardHint}>
-          Your shareable business card profile (`business_profiles`) will be editable here
-          once authentication is enabled in Phase 2.
+          {authUser
+            ? `${businessProfiles?.length ?? 0} digital business card(s) • Onboarding ${
+                personalProfile?.onboarding_completed ? 'complete' : 'in progress'
+              }`
+            : 'Use Supabase Auth to persist personal profiles, digital business cards, public URLs, and VCF exports.'}
         </Text>
       </Card>
 
       <Card style={styles.menuCard}>
-        <View style={styles.infoRow}>
-          <Ionicons name="shield-outline" size={20} color={COLORS.blue600} />
-          <View style={styles.infoText}>
-            <Text style={styles.infoTitle}>Device Contacts Sync</Text>
-            <Text style={styles.infoSub}>Disabled • Explicit user consent required</Text>
-          </View>
-        </View>
         <Button
-          title="Open Application Settings"
+          title="Personal Details"
+          onPress={() => router.push(ROUTES.PERSONAL_PROFILE)}
+          variant="outline"
+          icon={<Ionicons name="person-outline" size={18} color={COLORS.navy900} />}
+        />
+        <Button
+          title="Digital Business Cards & VCF"
+          onPress={() => router.push(ROUTES.BUSINESS_PROFILES)}
+          variant="primary"
+          icon={<Ionicons name="card-outline" size={18} color={COLORS.textInverse} />}
+        />
+        <Button
+          title="Privacy & Consent Settings"
+          onPress={() => router.push(ROUTES.PRIVACY_SETTINGS)}
+          variant="outline"
+          icon={<Ionicons name="shield-checkmark-outline" size={18} color={COLORS.navy900} />}
+        />
+        <Button
+          title="Onboarding Wizard"
+          onPress={() => router.push(ROUTES.ONBOARDING)}
+          variant="outline"
+          icon={<Ionicons name="sparkles-outline" size={18} color={COLORS.navy900} />}
+        />
+        <Button
+          title="Application Settings"
           onPress={() => router.push(ROUTES.SETTINGS)}
           variant="outline"
           icon={<Ionicons name="settings-outline" size={18} color={COLORS.navy900} />}
         />
         <Button
-          title="Return to Welcome Screen"
-          onPress={handleReturnToWelcome}
+          title={authUser ? 'Sign Out' : 'Return to Welcome Screen'}
+          onPress={handleSignOut}
           variant="ghost"
         />
       </Card>
@@ -117,26 +157,6 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   menuCard: {
-    gap: SPACING.md,
-  },
-  infoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.md,
-    paddingBottom: SPACING.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  infoText: {
-    flex: 1,
-  },
-  infoTitle: {
-    ...TYPOGRAPHY.subtitle,
-    fontSize: 15,
-    color: COLORS.textPrimary,
-  },
-  infoSub: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.textSecondary,
+    gap: SPACING.sm,
   },
 });

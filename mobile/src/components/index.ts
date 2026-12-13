@@ -1,3 +1,4 @@
+export { BusinessCardPreview } from './BusinessCardPreview';
 export { Button } from './Button';
 export { Card } from './Card';
 export { ErrorBoundary } from './ErrorBoundary';

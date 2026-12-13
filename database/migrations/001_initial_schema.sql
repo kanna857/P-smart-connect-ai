@@ -81,6 +81,8 @@ CREATE TRIGGER on_auth_user_created
     AFTER INSERT ON auth.users
     FOR EACH ROW EXECUTE FUNCTION public.handle_new_auth_user();
 
+REVOKE ALL ON FUNCTION public.handle_new_auth_user() FROM PUBLIC;
+
 CREATE INDEX IF NOT EXISTS idx_user_profiles_user_id ON public.user_profiles(user_id);
 
 CREATE TRIGGER trg_user_profiles_updated_at

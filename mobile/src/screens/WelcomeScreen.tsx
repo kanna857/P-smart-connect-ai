@@ -7,6 +7,7 @@ import { Button, Card, ScreenContainer, StatusBadge } from '@/src/components';
 import { BRAND, COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
 import { ROUTES } from '@/src/navigation/routes';
 import { useAppStore } from '@/src/store/useAppStore';
+import { useAuthStore } from '@/src/store/useAuthStore';
 
 const HIGHLIGHTS = [
   {
@@ -29,9 +30,10 @@ const HIGHLIGHTS = [
 export function WelcomeScreen() {
   const router = useRouter();
   const enterPreviewMode = useAppStore((s) => s.enterPreviewMode);
+  const authUser = useAuthStore((s) => s.user);
 
   const handleExploreDashboard = () => {
-    enterPreviewMode('Alex Mercer');
+    enterPreviewMode('Guest Preview');
     router.replace(ROUTES.TABS_HOME);
   };
 
@@ -71,12 +73,21 @@ export function WelcomeScreen() {
       </Card>
 
       <View style={styles.actions}>
-        <Button
-          title="Explore App Foundation"
-          onPress={handleExploreDashboard}
-          variant="primary"
-          icon={<Ionicons name="arrow-forward" size={18} color={COLORS.textInverse} />}
-        />
+        {authUser ? (
+          <Button
+            title={`Continue as ${authUser.email ?? 'Member'}`}
+            onPress={() => router.replace(ROUTES.TABS_HOME)}
+            variant="primary"
+            icon={<Ionicons name="arrow-forward" size={18} color={COLORS.textInverse} />}
+          />
+        ) : (
+          <Button
+            title="Explore App Foundation"
+            onPress={handleExploreDashboard}
+            variant="primary"
+            icon={<Ionicons name="arrow-forward" size={18} color={COLORS.textInverse} />}
+          />
+        )}
         <View style={styles.authRow}>
           <Button
             title="Sign In"

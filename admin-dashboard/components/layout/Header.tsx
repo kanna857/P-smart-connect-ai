@@ -1,14 +1,18 @@
 'use client';
 
 import React from 'react';
-import { Menu } from 'lucide-react';
+import Link from 'next/link';
+import { LogOut, Menu } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
+import { useAdminSession } from '@/hooks/useAdminSession';
 
 interface HeaderProps {
   onMenuClick: () => void;
 }
 
 export function Header({ onMenuClick }: HeaderProps) {
+  const { session, signOut } = useAdminSession();
+
   return (
     <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-slate-200 bg-white/90 px-4 backdrop-blur sm:px-6 lg:px-8">
       <div className="flex items-center gap-3">
@@ -31,7 +35,26 @@ export function Header({ onMenuClick }: HeaderProps) {
       </div>
 
       <div className="flex items-center gap-3">
-        <Badge label="Phase 1 Placeholder" tone="blue" />
+        {session ? (
+          <>
+            <Badge label={session.user.email ?? 'Admin'} tone="success" />
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          </>
+        ) : (
+          <Link
+            href="/login"
+            className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+          >
+            Admin Sign In
+          </Link>
+        )}
       </div>
     </header>
   );

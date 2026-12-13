@@ -39,9 +39,10 @@ def test_status_endpoint_returns_phase_one_capabilities() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["ready"] is True
-    assert data["phase"] == "phase-1-foundation"
+    assert data["phase"] == "phase-2-auth-profiles"
     assert data["capabilities"]["health_check"] is True
     assert data["capabilities"]["authentication"] is False
+    assert data["capabilities"]["profiles_and_vcf"] is True
     assert data["capabilities"]["card_scanning"] is False
 
 

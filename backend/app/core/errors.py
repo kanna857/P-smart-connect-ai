@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -26,6 +27,44 @@ class AppError(Exception):
         self.code = code
         self.status_code = status_code
         self.details = details
+
+
+class BadRequestError(AppError):
+    def __init__(self, message: str, code: str = "BAD_REQUEST", details: Any = None) -> None:
+        super().__init__(message, code=code, status_code=status.HTTP_400_BAD_REQUEST, details=details)
+
+
+class AuthenticationError(AppError):
+    def __init__(self, message: str = "Authentication required.", code: str = "UNAUTHORIZED") -> None:
+        super().__init__(message, code=code, status_code=status.HTTP_401_UNAUTHORIZED)
+
+
+class ForbiddenError(AppError):
+    def __init__(self, message: str = "Access denied.", code: str = "FORBIDDEN") -> None:
+        super().__init__(message, code=code, status_code=status.HTTP_403_FORBIDDEN)
+
+
+class NotFoundError(AppError):
+    def __init__(self, message: str = "Resource not found.", code: str = "NOT_FOUND") -> None:
+        super().__init__(message, code=code, status_code=status.HTTP_404_NOT_FOUND)
+
+
+class ConflictError(AppError):
+    def __init__(self, message: str = "Resource conflict.", code: str = "CONFLICT") -> None:
+        super().__init__(message, code=code, status_code=status.HTTP_409_CONFLICT)
+
+
+class ServiceUnavailableError(AppError):
+    def __init__(
+        self,
+        message: str = "External service is not configured.",
+        code: str = "SERVICE_UNAVAILABLE",
+    ) -> None:
+        super().__init__(
+            message,
+            code=code,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
 
 def _error_payload(
@@ -67,7 +106,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 request,
                 "VALIDATION_ERROR",
                 "Request validation failed.",
-                exc.errors(),
+                jsonable_encoder(exc.errors()),
             ),
         )
 

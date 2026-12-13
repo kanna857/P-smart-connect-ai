@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     supabase_service_role_key: SecretStr | None = None
     database_url: SecretStr | None = None
 
+    # Auth & public URLs
+    app_public_url: str = "http://localhost:3000"
+    mobile_redirect_url: str = "smartconnect://auth/callback"
+
     # Downstream AI Engine
     ai_engine_url: str = "http://localhost:8001"
 
@@ -95,9 +99,9 @@ class Settings(BaseSettings):
                 "ai_engine_configured": bool(self.ai_engine_url.strip()),
             },
             "features": {
-                "auth_enabled": False,
+                "auth_enabled": self.has_supabase_config,
                 "ai_scanning_enabled": False,
-                "phase": "phase-1-foundation",
+                "phase": "phase-2-auth-profiles",
             },
         }
 

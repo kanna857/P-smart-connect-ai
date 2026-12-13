@@ -14,11 +14,19 @@ import {
 import { ENV } from '@/src/constants/env';
 import { BRAND, COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
 import { useBackendHealth } from '@/src/hooks/useBackendHealth';
+import { usePersonalProfile } from '@/src/hooks/useProfiles';
 import { ROUTES } from '@/src/navigation/routes';
 import { useAppStore } from '@/src/store/useAppStore';
+import { useAuthStore } from '@/src/store/useAuthStore';
 import { formatShortTime, formatUptime } from '@/src/utils/formatters';
 
 const QUICK_MODULES = [
+  {
+    title: 'Business Cards',
+    subtitle: 'Customize & export VCF',
+    icon: 'card-outline' as const,
+    route: ROUTES.BUSINESS_PROFILES,
+  },
   {
     title: 'AI Card Scanner',
     subtitle: 'Camera & OCR pipeline',
@@ -32,23 +40,25 @@ const QUICK_MODULES = [
     route: ROUTES.TABS_CONTACTS,
   },
   {
-    title: 'AI Assistant',
-    subtitle: 'Follow-ups & insights',
-    icon: 'sparkles-outline' as const,
-    route: ROUTES.TABS_ASSISTANT,
-  },
-  {
-    title: 'Settings',
-    subtitle: 'App & API preferences',
-    icon: 'settings-outline' as const,
-    route: ROUTES.SETTINGS,
+    title: 'Privacy & Consent',
+    subtitle: 'Visibility & data controls',
+    icon: 'shield-checkmark-outline' as const,
+    route: ROUTES.PRIVACY_SETTINGS,
   },
 ];
 
 export function HomeScreen() {
   const router = useRouter();
-  const displayName = useAppStore((s) => s.previewDisplayName);
+  const previewName = useAppStore((s) => s.previewDisplayName);
+  const authUser = useAuthStore((s) => s.user);
+  const { data: personalProfile } = usePersonalProfile();
   const { data: health, isLoading, isError, error, refetch, isRefetching } = useBackendHealth();
+
+  const displayName =
+    personalProfile?.full_name ||
+    (authUser?.user_metadata?.full_name as string | undefined) ||
+    authUser?.email ||
+    previewName;
 
   return (
     <ScreenContainer>
