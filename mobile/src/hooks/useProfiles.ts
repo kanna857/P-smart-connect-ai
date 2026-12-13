@@ -33,6 +33,42 @@ export function usePublicProfile(slug: string) {
   });
 }
 
+export function useDiscoverProfessionals(params?: {
+  q?: string;
+  skill?: string;
+  industry?: string;
+  location?: string;
+  limit?: number;
+  offset?: number;
+}) {
+  const accessToken = useAuthStore((s) => s.session?.access_token);
+  return useQuery({
+    queryKey: [
+      'discover-professionals',
+      accessToken,
+      params?.q ?? '',
+      params?.skill ?? '',
+      params?.industry ?? '',
+      params?.location ?? '',
+      params?.limit ?? 20,
+      params?.offset ?? 0,
+    ],
+    queryFn: () => profileService.discoverProfessionals(params),
+    enabled: Boolean(accessToken),
+    retry: 1,
+  });
+}
+
+export function useDiscoverProfileDetail(profileId: string) {
+  const accessToken = useAuthStore((s) => s.session?.access_token);
+  return useQuery({
+    queryKey: ['discover-profile-detail', profileId, accessToken],
+    queryFn: () => profileService.getDiscoverProfileDetail(profileId),
+    enabled: Boolean(accessToken && profileId),
+    retry: 1,
+  });
+}
+
 export function useProfileMutations() {
   const queryClient = useQueryClient();
 

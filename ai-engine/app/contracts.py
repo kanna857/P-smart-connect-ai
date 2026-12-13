@@ -27,11 +27,15 @@ class PreprocessedImage(BaseModel):
     applied_steps: list[str] = Field(default_factory=list)
     quality_score: float = Field(default=1.0, ge=0.0, le=1.0)
     processed_bytes: bytes | None = Field(default=None, exclude=True)
+    original_bytes: bytes | None = Field(default=None, exclude=True)
+    enhanced_bytes: bytes | None = Field(default=None, exclude=True)
     width_px: int | None = None
     height_px: int | None = None
     blur_score: float | None = None
     is_blurry: bool = False
     was_rotated: bool = False
+    glare_detected: bool = False
+    uneven_lighting: bool = False
 
 
 class OCRTextBlock(BaseModel):
@@ -116,6 +120,7 @@ class FieldConfidenceDetail(BaseModel):
     validation_message: str | None = None
     needs_confirmation: bool = False
     confirmation_reason: str | None = None
+    candidates: list[str] = Field(default_factory=list)
 
 
 class ConfidenceReport(BaseModel):

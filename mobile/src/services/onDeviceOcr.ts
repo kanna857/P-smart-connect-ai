@@ -1,41 +1,37 @@
-/**
- * On-device OCR adapter using Google ML Kit (Android) / Apple Vision (iOS)
- * via `expo-text-extractor` when compiled into a custom Expo Dev / Production build.
- *
- * Inside Expo Go or unsupported runtimes (including web), this safely returns `null`
- * so the backend runs server-side RapidOCR extraction transparently.
- */
+import { Platform } from 'react-native';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 
-export interface OnDeviceOcrResult {
-  provider: string;
-  lines: string[];
-}
+import {
+  resolveOptionalTextExtractor,
+  runOnDeviceOcrWithFallback,
+  type NativeTextExtractorShape,
+  type OnDeviceOcrResult,
+} from '@/src/services/onDeviceOcrMapper';
 
-export async function tryOnDeviceOcr(uri: string): Promise<OnDeviceOcrResult | null> {
-  try {
-    const extractor = await import('expo-text-extractor');
-    if (!extractor?.isSupported || typeof extractor.extractTextFromImage !== 'function') {
-      return null;
-    }
-    const rawBlocks = await extractor.extractTextFromImage(uri);
-    if (!Array.isArray(rawBlocks)) {
-      return null;
-    }
-    const lines = rawBlocks
-      .flatMap((block) => String(block).split(/\r?\n/))
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
+export type { OnDeviceOcrResult } from '@/src/services/onDeviceOcrMapper';
 
-    if (lines.length === 0) {
-      return null;
-    }
-
-    return {
-      provider: 'on-device-mlkit',
-      lines,
-    };
-  } catch {
-    // Expected inside Expo Go where native ExpoTextExtractor binary is absent.
+function getNativeTextExtractor(): NativeTextExtractorShape | null {
+  if (Platform.OS === 'web') {
     return null;
   }
+  return requireOptionalNativeModule<NativeTextExtractorShape>('ExpoTextExtractor');
+}
+
+export function isOnDeviceOcrAvailable(): boolean {
+  if (Platform.OS === 'web') {
+    return false;
+  }
+  return resolveOptionalTextExtractor(getNativeTextExtractor) !== null;
+}
+
+/**
+ * Attempts on-device OCR via `ExpoTextExtractor` only when the native module
+ * is compiled into the current runtime (custom Android/iOS dev build).
+ *
+ * Inside Expo Go, `requireOptionalNativeModule` safely returns `null` without
+ * throwing `Cannot find native module 'ExpoTextExtractor'`, automatically routing
+ * extraction through the FastAPI backend + RapidOCR AI Engine.
+ */
+export async function tryOnDeviceOcr(uri: string): Promise<OnDeviceOcrResult | null> {
+  return runOnDeviceOcrWithFallback(uri, Platform.OS, getNativeTextExtractor);
 }

@@ -1,4 +1,12 @@
+import { Platform } from 'react-native';
+
 import { ENV } from '@/src/constants/env';
+import {
+  parseBackendErrorResponse,
+  safeJsonParseResponse,
+  sendMultipartXhr,
+  type MultipartUploadErrorPayload,
+} from '@/src/services/multipartUpload';
 import { getSupabaseClient } from '@/src/services/supabaseClient';
 import { useAuthStore } from '@/src/store/useAuthStore';
 
@@ -19,17 +27,83 @@ export class ApiError extends Error {
 interface RequestOptions extends RequestInit {
   timeoutMs?: number;
   skipAuthRetry?: boolean;
+  onUploadProgress?: (percent: number) => void;
+}
+
+async function tryRefreshSession(): Promise<string | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+  const { data, error } = await supabase.auth.refreshSession();
+  if (!error && data.session) {
+    useAuthStore.getState().setSession(data.session);
+    return data.session.access_token;
+  }
+  useAuthStore.getState().clearAuth();
+  return null;
+}
+
+function toRecordHeaders(headers?: HeadersInit): Record<string, string> {
+  if (!headers) return {};
+  if (Array.isArray(headers)) {
+    return Object.fromEntries(headers);
+  }
+  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+    const out: Record<string, string> = {};
+    headers.forEach((value, key) => {
+      out[key] = value;
+    });
+    return out;
+  }
+  return { ...(headers as Record<string, string>) };
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { timeoutMs = 8000, headers, skipAuthRetry = false, ...rest } = options;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
+  const {
+    timeoutMs = 8000,
+    headers,
+    skipAuthRetry = false,
+    onUploadProgress,
+    ...rest
+  } = options;
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${ENV.API_URL}${normalizedPath}`;
   const accessToken = useAuthStore.getState().session?.access_token;
   const isFormData = typeof FormData !== 'undefined' && rest.body instanceof FormData;
+
+  // On Android & iOS, use React Native XMLHttpRequest for FormData so native file URIs
+  // bypass Expo SDK 58 WinterCG fetch's `Unsupported FormDataPart implementation`.
+  if (isFormData && Platform.OS !== 'web') {
+    const extraHeaders = toRecordHeaders(headers);
+    const method = (rest.method?.toUpperCase() || 'POST') as 'POST' | 'PUT' | 'PATCH';
+    try {
+      return await sendMultipartXhr<T>({
+        method,
+        url,
+        formData: rest.body as FormData,
+        accessToken,
+        extraHeaders,
+        timeoutMs,
+        onUploadProgress,
+      });
+    } catch (err) {
+      const parsed = err as MultipartUploadErrorPayload;
+      if (parsed?.statusCode === 401 && accessToken && !skipAuthRetry) {
+        const refreshed = await tryRefreshSession();
+        if (refreshed) {
+          return request<T>(path, { ...options, skipAuthRetry: true });
+        }
+      }
+      throw new ApiError(
+        parsed?.message ?? 'Unable to upload file to SmartConnect backend.',
+        parsed?.statusCode ?? 0,
+        parsed?.code ?? 'UPLOAD_ERROR',
+        parsed?.details
+      );
+    }
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(url, {
@@ -44,31 +118,22 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     });
 
     if (response.status === 401 && accessToken && !skipAuthRetry) {
-      const supabase = getSupabaseClient();
-      if (supabase) {
-        const { data, error } = await supabase.auth.refreshSession();
-        if (!error && data.session) {
-          useAuthStore.getState().setSession(data.session);
-          return request<T>(path, { ...options, skipAuthRetry: true });
-        }
+      const refreshed = await tryRefreshSession();
+      if (refreshed) {
+        return request<T>(path, { ...options, skipAuthRetry: true });
       }
-      useAuthStore.getState().clearAuth();
     }
 
     const text = await response.text();
-    const payload = text ? safeJsonParse(text) : null;
+    const payload = safeJsonParseResponse(text);
 
     if (!response.ok) {
-      const errorObj =
-        payload && typeof payload === 'object' && 'error' in payload
-          ? (payload as { error?: { message?: string; code?: string; details?: unknown } }).error
-          : undefined;
-
+      const parsedErr = parseBackendErrorResponse(response.status, text);
       throw new ApiError(
-        errorObj?.message ?? `Request failed with status ${response.status}`,
-        response.status,
-        errorObj?.code ?? `HTTP_${response.status}`,
-        errorObj?.details
+        parsedErr.message,
+        parsedErr.statusCode,
+        parsedErr.code,
+        parsedErr.details
       );
     }
 
@@ -87,14 +152,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     );
   } finally {
     clearTimeout(timeout);
-  }
-}
-
-function safeJsonParse(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return raw;
   }
 }
 

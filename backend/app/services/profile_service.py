@@ -11,6 +11,8 @@ from app.schemas.business_profile import (
     BusinessProfileCreateRequest,
     BusinessProfileResponse,
     BusinessProfileUpdateRequest,
+    DiscoverableProfileCard,
+    DiscoverProfessionalsResponse,
     PublicBusinessProfileResponse,
 )
 from app.schemas.profile import (
@@ -60,7 +62,16 @@ class ProfileService:
         user: AuthenticatedUser,
         payload: PersonalProfileUpdateRequest,
     ) -> PersonalProfileResponse:
-        updates = payload.model_dump(exclude_none=True)
+        updates = payload.model_dump(exclude_unset=True)
+        if "skills" in updates and isinstance(updates["skills"], list):
+            seen_skills: set[str] = set()
+            cleaned_skills: list[str] = []
+            for sk in updates["skills"]:
+                val = str(sk).strip()
+                if val and val.lower() not in seen_skills:
+                    seen_skills.add(val.lower())
+                    cleaned_skills.append(val)
+            updates["skills"] = cleaned_skills
         if not updates:
             return self.get_personal_profile(user)
 
@@ -231,7 +242,26 @@ class ProfileService:
         payload: BusinessProfileCreateRequest,
     ) -> BusinessProfileResponse:
         client = self._provider.get_user_client(user.access_token)
+        # Keep Phase 4-only columns omitted if not supplied/non-default so pre-009 schemas stay compatible
+        phase4_only_fields = {
+            "visibility_scope",
+            "is_discoverable",
+            "headline",
+            "industry",
+            "skills",
+            "experience_summary",
+            "show_location",
+            "show_skills",
+            "show_experience",
+        }
         data: dict[str, Any] = payload.model_dump()
+        for f in phase4_only_fields:
+            if f not in payload.model_fields_set and not (
+                f == "visibility_scope" and payload.visibility_scope == "connections_only"
+            ):
+                data.pop(f, None)
+        if "skills" in data and isinstance(data["skills"], list):
+            data["skills"] = [str(s).strip() for s in data["skills"] if str(s).strip()]
         data["user_id"] = user.id
 
         if payload.is_default:
@@ -262,12 +292,38 @@ class ProfileService:
         if not updates:
             return existing
 
+        if "skills" in updates and isinstance(updates["skills"], list):
+            seen_sk: set[str] = set()
+            clean_sk: list[str] = []
+            for s in updates["skills"]:
+                v = str(s).strip()
+                if v and v.lower() not in seen_sk:
+                    seen_sk.add(v.lower())
+                    clean_sk.append(v)
+            updates["skills"] = clean_sk
+
+        if "visibility_scope" in updates:
+            updates["is_public"] = updates["visibility_scope"] == "public"
+
+        next_visibility = updates.get(
+            "visibility_scope",
+            "public"
+            if updates.get("is_public", existing.is_public)
+            else existing.visibility_scope,
+        )
         next_is_public = updates.get("is_public", existing.is_public)
+        next_discoverable = updates.get("is_discoverable", existing.is_discoverable)
         next_slug = updates.get("public_slug", existing.public_slug)
-        if next_is_public and not next_slug:
+
+        if (next_is_public or next_visibility == "public" or next_discoverable) and not next_slug:
             raise BadRequestError(
-                "A public_slug is required before publishing a business profile.",
+                "A public_slug is required before publishing or enabling discovery on a profile.",
                 code="PUBLIC_SLUG_REQUIRED",
+            )
+        if next_discoverable and next_visibility != "public":
+            raise BadRequestError(
+                "Discoverable profiles must have public visibility enabled.",
+                code="DISCOVERABLE_REQUIRES_PUBLIC",
             )
 
         client = self._provider.get_user_client(user.access_token)
@@ -338,3 +394,68 @@ class ProfileService:
         vcf_text = generate_business_card_vcf(profile.model_dump(), respect_privacy=False)
         filename = sanitize_vcf_filename(profile.public_slug or profile.display_name)
         return vcf_text, filename
+
+    # -------------------------------------------------------------------------
+    # Phase 4.1: Registered Professional Discovery
+    # -------------------------------------------------------------------------
+
+    def discover_professionals(
+        self,
+        user: AuthenticatedUser,
+        *,
+        query: str | None = None,
+        skill: str | None = None,
+        industry: str | None = None,
+        location: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> DiscoverProfessionalsResponse:
+        client = self._provider.get_user_client(user.access_token)
+        safe_limit = max(1, min(limit, 50))
+        safe_offset = max(0, offset)
+        rpc_params = {
+            "p_query": query.strip() if query and query.strip() else None,
+            "p_skill": skill.strip() if skill and skill.strip() else None,
+            "p_industry": industry.strip() if industry and industry.strip() else None,
+            "p_location": location.strip() if location and location.strip() else None,
+            "p_limit": safe_limit,
+            "p_offset": safe_offset,
+        }
+        res = client.rpc("search_discoverable_professionals", rpc_params).execute()
+        rows = [r for r in (getattr(res, "data", None) or []) if isinstance(r, dict)]
+
+        total_count = int(rows[0].get("total_count") or len(rows)) if rows else 0
+        cards: list[DiscoverableProfileCard] = []
+        for row in rows:
+            # Strip total_count and never pass any unapproved private account fields
+            clean_row = {
+                k: v
+                for k, v in row.items()
+                if k in DiscoverableProfileCard.model_fields
+            }
+            cards.append(DiscoverableProfileCard(**clean_row))
+
+        return DiscoverProfessionalsResponse(
+            items=cards,
+            total_count=total_count,
+            limit=safe_limit,
+            offset=safe_offset,
+            has_more=(safe_offset + len(cards)) < total_count,
+        )
+
+    def get_discover_profile_detail(
+        self, user: AuthenticatedUser, profile_id: str
+    ) -> PublicBusinessProfileResponse:
+        client = self._provider.get_user_client(user.access_token)
+        res = client.rpc(
+            "get_connection_visible_profile", {"p_profile_id": profile_id}
+        ).execute()
+        rows = [r for r in (getattr(res, "data", None) or []) if isinstance(r, dict)]
+        if not rows:
+            raise NotFoundError("Professional profile not found or restricted.")
+        clean_row = {
+            k: v
+            for k, v in rows[0].items()
+            if k in PublicBusinessProfileResponse.model_fields
+        }
+        return PublicBusinessProfileResponse(**clean_row)

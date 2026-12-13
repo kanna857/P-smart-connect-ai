@@ -1,10 +1,13 @@
 export { BusinessCardPreview } from './BusinessCardPreview';
 export { Button } from './Button';
 export { Card } from './Card';
+export { CategoryTagPicker } from './CategoryTagPicker';
 export { DuplicateResolutionModal } from './DuplicateResolutionModal';
+export { EnrichmentReviewModal } from './EnrichmentReviewModal';
 export { ErrorBoundary } from './ErrorBoundary';
 export { ScannerCameraModal } from './ScannerCameraModal';
 export { ScreenContainer } from './ScreenContainer';
+export { SharedProfilePickerModal } from './SharedProfilePickerModal';
 export { EmptyStateView, ErrorView, LoadingView } from './StateViews';
 export { StatusBadge } from './StatusBadge';
 export { TextField } from './TextField';

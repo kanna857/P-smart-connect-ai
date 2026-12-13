@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 
 import { apiClient } from '@/src/services/apiClient';
+import { buildNativeFilePart } from '@/src/services/multipartUpload';
 import type {
   CapturedCardSide,
   CardSide,
@@ -25,15 +26,21 @@ async function appendCardImage(
     return;
   }
 
-  formData.append(fieldName, {
+  const filePart = buildNativeFilePart({
     uri: side.uri,
-    type: side.mimeType,
-    name: side.fileName,
-  } as unknown as Blob);
+    fileName: side.fileName,
+    mimeType: side.mimeType,
+    fallbackBaseName: fieldName,
+  });
+
+  formData.append(fieldName, filePart as unknown as Blob);
 }
 
 export const scanService = {
-  async uploadScan(scan: PreparedCardScan): Promise<ScannedCardRecord> {
+  async uploadScan(
+    scan: PreparedCardScan,
+    onUploadProgress?: (percent: number) => void
+  ): Promise<ScannedCardRecord> {
     const formData = new FormData();
     await appendCardImage(formData, 'front_image', scan.front);
 
@@ -56,7 +63,8 @@ export const scanService = {
     }
 
     return apiClient.post<ScannedCardRecord>('/scans/upload', formData, {
-      timeoutMs: 25_000,
+      timeoutMs: 45_000,
+      onUploadProgress,
     });
   },
 
@@ -73,7 +81,7 @@ export const scanService = {
     payload: ProcessScanPayload = {}
   ): Promise<ExtractedContactRecord> {
     return apiClient.post<ExtractedContactRecord>(`/scans/${scanId}/process`, payload, {
-      timeoutMs: 35_000,
+      timeoutMs: 120_000,
     });
   },
 
@@ -82,7 +90,7 @@ export const scanService = {
     payload: ProcessScanPayload = {}
   ): Promise<ExtractedContactRecord> {
     return apiClient.post<ExtractedContactRecord>(`/scans/${scanId}/retry`, payload, {
-      timeoutMs: 35_000,
+      timeoutMs: 120_000,
     });
   },
 

@@ -10,7 +10,7 @@ import {
 
 import { COLORS, RADII, SPACING } from '@/src/constants/theme';
 
-type ButtonVariant = 'primary' | 'navy' | 'outline' | 'ghost';
+type ButtonVariant = 'primary' | 'navy' | 'outline' | 'ghost' | 'danger';
 
 interface ButtonProps {
   title: string;
@@ -49,7 +49,13 @@ export function Button({
       {loading ? (
         <ActivityIndicator
           size="small"
-          color={variant === 'outline' || variant === 'ghost' ? COLORS.blue600 : COLORS.textInverse}
+          color={
+            variant === 'outline' || variant === 'ghost'
+              ? COLORS.blue600
+              : variant === 'danger'
+                ? COLORS.error
+                : COLORS.textInverse
+          }
         />
       ) : (
         <>
@@ -101,6 +107,11 @@ const variantStyles = StyleSheet.create({
   ghost: {
     backgroundColor: 'transparent',
   },
+  danger: {
+    backgroundColor: COLORS.errorSoft,
+    borderWidth: 1.5,
+    borderColor: '#FECACA',
+  },
 });
 
 const variantTextStyles = StyleSheet.create({
@@ -115,5 +126,8 @@ const variantTextStyles = StyleSheet.create({
   },
   ghost: {
     color: COLORS.blue600,
+  },
+  danger: {
+    color: '#B91C1C',
   },
 });

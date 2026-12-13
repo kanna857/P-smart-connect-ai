@@ -13,7 +13,9 @@ import { useRouter } from 'expo-router';
 import {
   Button,
   Card,
+  CategoryTagPicker,
   DuplicateResolutionModal,
+  EnrichmentReviewModal,
   ErrorView,
   LoadingView,
   ScreenContainer,
@@ -21,7 +23,11 @@ import {
   TextField,
 } from '@/src/components';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
-import { useCheckDuplicates, useSaveContact } from '@/src/hooks/useContacts';
+import {
+  useCheckDuplicates,
+  useEnrichContact,
+  useSaveContact,
+} from '@/src/hooks/useContacts';
 import {
   useProcessCardScan,
   useRetryCardScan,
@@ -39,8 +45,11 @@ import {
 import type {
   CardSide,
   ConfidenceLevel,
+  ContactCategory,
+  ContactEnrichmentResult,
   DuplicateAction,
   DuplicateMatchItem,
+  EnrichmentSuggestionItem,
   FieldConfidenceEntry,
   SavedContactCreatePayload,
 } from '@/src/types/api';
@@ -89,6 +98,7 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
   const retryMutation = useRetryCardScan();
   const updateMutation = useUpdateExtractedContact();
   const checkDupMutation = useCheckDuplicates();
+  const enrichMutation = useEnrichContact();
   const saveContactMutation = useSaveContact();
 
   const [activeSide, setActiveSide] = useState<CardSide>('front');
@@ -99,6 +109,10 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
   const [duplicateMatches, setDuplicateMatches] = useState<DuplicateMatchItem[]>([]);
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
   const [nativePermissionBlocked, setNativePermissionBlocked] = useState(false);
+  const [processingStage, setProcessingStage] = useState<
+    'idle' | 'ocr_processing' | 'ai_extracting' | 'ready' | 'failed'
+  >('idle');
+  const [isLocalProcessing, setIsLocalProcessing] = useState(false);
 
   // Editable form state synced from persisted extraction.
   const [fullName, setFullName] = useState('');
@@ -113,7 +127,11 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
   const [socialLinksText, setSocialLinksText] = useState('');
   const [additionalInfoText, setAdditionalInfoText] = useState('');
   const [notes, setNotes] = useState('');
-  const [tagsText, setTagsText] = useState('');
+  const [category, setCategory] = useState<ContactCategory | null>(null);
+  const [tags, setTags] = useState<string[]>([]);
+  const [enrichmentResult, setEnrichmentResult] = useState<ContactEnrichmentResult | null>(null);
+  const [showEnrichModal, setShowEnrichModal] = useState(false);
+  const [enrichmentMeta, setEnrichmentMeta] = useState<Record<string, unknown>>({});
 
   useEffect(() => {
     if (!extraction) return;
@@ -131,22 +149,60 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
   }, [extraction]);
 
   const handleStartProcessing = async () => {
+    if (isLocalProcessing) return;
     setActionError(null);
     setSaveFeedback(null);
+    setIsLocalProcessing(true);
+    setProcessingStage('ocr_processing');
+    let stageTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await processMutation.mutateAsync({ scanId, payload: {} });
+      stageTimer = setTimeout(() => {
+        setProcessingStage((current) =>
+          current === 'ocr_processing' ? 'ai_extracting' : current
+        );
+      }, 1200);
+      await processMutation.mutateAsync({
+        scanId,
+        payload: { client_ocr_provider: 'server-rapidocr' },
+      });
+      setProcessingStage('ready');
     } catch (err) {
+      setProcessingStage('failed');
       setActionError(err instanceof Error ? err.message : 'Unable to start OCR processing.');
+    } finally {
+      if (stageTimer) {
+        clearTimeout(stageTimer);
+      }
+      setIsLocalProcessing(false);
     }
   };
 
   const handleRetryProcessing = async () => {
+    if (isLocalProcessing) return;
     setActionError(null);
     setSaveFeedback(null);
+    setIsLocalProcessing(true);
+    setProcessingStage('ocr_processing');
+    let stageTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await retryMutation.mutateAsync({ scanId, payload: {} });
+      stageTimer = setTimeout(() => {
+        setProcessingStage((current) =>
+          current === 'ocr_processing' ? 'ai_extracting' : current
+        );
+      }, 1200);
+      await retryMutation.mutateAsync({
+        scanId,
+        payload: { client_ocr_provider: 'server-rapidocr' },
+      });
+      setProcessingStage('ready');
     } catch (err) {
+      setProcessingStage('failed');
       setActionError(err instanceof Error ? err.message : 'Unable to retry OCR extraction.');
+    } finally {
+      if (stageTimer) {
+        clearTimeout(stageTimer);
+      }
+      setIsLocalProcessing(false);
     }
   };
 
@@ -208,6 +264,90 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
     setConfirmedUncertain((prev) => ({ ...prev, [fieldKey]: !prev[fieldKey] }));
   };
 
+  const handleRunEnrichment = async () => {
+    setActionError(null);
+    setSaveFeedback(null);
+    try {
+      const res = await enrichMutation.mutateAsync({
+        full_name: fullName.trim() || null,
+        job_title: jobTitle.trim() || null,
+        company_name: companyName.trim() || null,
+        company_tagline: companyTagline.trim() || null,
+        category,
+        phones: parseListInput(phonesText),
+        emails: parseListInput(emailsText),
+        websites: parseListInput(websitesText),
+        address: address.trim() || null,
+        linkedin_url: linkedinUrl.trim() || null,
+        social_links: parseListInput(socialLinksText),
+        tags,
+        notes: notes.trim() || null,
+      });
+      setEnrichmentResult(res);
+      setShowEnrichModal(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to run AI contact enrichment.');
+    }
+  };
+
+  const handleApplyEnrichmentSuggestions = (selected: EnrichmentSuggestionItem[]) => {
+    selected.forEach((sug) => {
+      switch (sug.field) {
+        case 'full_name':
+          if (typeof sug.suggested_value === 'string') setFullName(sug.suggested_value);
+          break;
+        case 'job_title':
+          if (typeof sug.suggested_value === 'string') setJobTitle(sug.suggested_value);
+          break;
+        case 'company_name':
+          if (typeof sug.suggested_value === 'string') setCompanyName(sug.suggested_value);
+          break;
+        case 'emails':
+          if (Array.isArray(sug.suggested_value)) {
+            setEmailsText(sug.suggested_value.map(String).join('\n'));
+          }
+          break;
+        case 'phones':
+          if (Array.isArray(sug.suggested_value)) {
+            setPhonesText(sug.suggested_value.map(String).join('\n'));
+          }
+          break;
+        case 'websites':
+          if (Array.isArray(sug.suggested_value)) {
+            setWebsitesText(sug.suggested_value.map(String).join('\n'));
+          }
+          break;
+        case 'linkedin_url':
+          if (typeof sug.suggested_value === 'string') setLinkedinUrl(sug.suggested_value);
+          break;
+        case 'social_links':
+          if (Array.isArray(sug.suggested_value)) {
+            setSocialLinksText(sug.suggested_value.map(String).join('\n'));
+          }
+          break;
+        case 'category':
+          if (typeof sug.suggested_value === 'string') {
+            setCategory(sug.suggested_value as ContactCategory);
+          }
+          break;
+        case 'tags':
+          if (Array.isArray(sug.suggested_value)) {
+            setTags(sug.suggested_value.map(String));
+          }
+          break;
+      }
+    });
+    setEnrichmentMeta({
+      provider: enrichmentResult?.provider ?? 'smartconnect-rule-enrichment',
+      confirmed_at: new Date().toISOString(),
+      accepted_fields: selected.map((s) => s.field),
+    });
+    setShowEnrichModal(false);
+    setSaveFeedback(
+      `Applied ${selected.length} confirmed AI suggestion${selected.length === 1 ? '' : 's'}. Review and tap Verify & Save Contact.`
+    );
+  };
+
   const buildSavePayload = (
     duplicateAction: DuplicateAction,
     targetContactId?: string,
@@ -224,6 +364,7 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
       job_title: jobTitle.trim() || null,
       company_name: companyName.trim() || null,
       company_tagline: companyTagline.trim() || null,
+      category,
       phones: parseListInput(phonesText),
       emails: parseListInput(emailsText),
       websites: parseListInput(websitesText),
@@ -231,9 +372,10 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
       linkedin_url: linkedinUrl.trim() || null,
       social_links: parseListInput(socialLinksText),
       notes: notes.trim() || null,
-      tags: parseListInput(tagsText),
+      tags,
       source: 'card_scan',
       confirmed_uncertain_fields: acknowledged,
+      enrichment_metadata: enrichmentMeta,
       duplicate_action: duplicateAction,
       target_contact_id: targetContactId ?? null,
       merge_fields: mergeFields ?? [],
@@ -357,7 +499,8 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
   const renderFieldHeader = (
     label: string,
     fieldKey: string,
-    onClear?: () => void
+    onClear?: () => void,
+    onSelectCandidate?: (val: string) => void
   ) => {
     const info: FieldConfidenceEntry | undefined = extraction?.field_confidence?.[fieldKey];
     const level = info?.level ?? 'low';
@@ -366,8 +509,25 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
     const hasValue = getFieldCurrentNonEmpty(fieldKey);
     const isConfirmed = Boolean(confirmedUncertain[fieldKey]);
     const isLow = needsConfirm && hasValue && !isConfirmed;
+    const isCriticalHighlight =
+      isLow && ['full_name', 'company', 'phones', 'address'].includes(fieldKey);
+    const vStatus = info?.validation_status ?? 'valid';
+    const candidates = info?.candidates ?? [];
     return (
-      <View style={styles.fieldMetaHeader}>
+      <View
+        style={[
+          styles.fieldMetaHeader,
+          isCriticalHighlight
+            ? {
+                backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                borderRadius: 8,
+                padding: 8,
+                borderWidth: 1,
+                borderColor: COLORS.warning,
+              }
+            : undefined,
+        ]}
+      >
         <View style={styles.fieldMetaTop}>
           <Text style={[styles.fieldLabel, isLow ? styles.lowConfidenceLabel : undefined]}>
             {label}
@@ -398,6 +558,12 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
             ) : null}
             {info ? (
               <StatusBadge
+                label={vStatus.toUpperCase()}
+                tone={vStatus === 'error' ? 'error' : vStatus === 'warning' ? 'warning' : 'blue'}
+              />
+            ) : null}
+            {info ? (
+              <StatusBadge
                 label={`${level.toUpperCase()} (${pct}%)`}
                 tone={confidenceTone(level)}
               />
@@ -411,8 +577,33 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
         ) : null}
         {info && info.evidence.length > 0 ? (
           <Text style={styles.evidenceText}>
-            Evidence ({info.source_side}): &ldquo;{info.evidence.slice(0, 2).join(' | ')}&rdquo;
+            OCR Evidence ({info.source_side}): &ldquo;{info.evidence.slice(0, 2).join(' | ')}&rdquo;
           </Text>
+        ) : null}
+        {candidates.length >= 2 && onSelectCandidate ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+            <Text style={{ fontSize: 11, color: COLORS.textSecondary, fontWeight: '600' }}>
+              Candidates (tap to apply):
+            </Text>
+            {candidates.map((cand) => (
+              <Pressable
+                key={cand}
+                onPress={() => onSelectCandidate(cand)}
+                style={{
+                  backgroundColor: COLORS.blueSoft,
+                  borderWidth: 1,
+                  borderColor: COLORS.blueBorder,
+                  borderRadius: RADII.pill,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                }}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: COLORS.blue600 }}>
+                  {cand}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
         ) : null}
       </View>
     );
@@ -443,7 +634,8 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
   const confirmFields = Object.entries(extraction?.field_confidence ?? {}).filter(
     ([, v]) => v.level === 'low' || v.needs_confirmation
   );
-  const isBusy = processMutation.isPending || retryMutation.isPending;
+  const isBusy =
+    isLocalProcessing || processMutation.isPending || retryMutation.isPending;
 
   return (
     <ScreenContainer>
@@ -528,7 +720,25 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
 
       {isBusy || scan.processing_status === 'processing' ? (
         <Card style={styles.statusCard}>
-          <LoadingView message="Running OCR & structured contact extraction..." />
+          <LoadingView
+            message={
+              processingStage === 'ai_extracting'
+                ? 'AI contact extraction in progress...'
+                : 'Running Server RapidOCR processing...'
+            }
+          />
+          <View style={{ gap: 6, marginTop: SPACING.sm }}>
+            <Text style={styles.helperText}>1. Upload completed</Text>
+            <Text style={styles.helperText}>
+              2. OCR processing (Server RapidOCR)
+              {processingStage === 'ocr_processing' ? ' — active' : ' — done'}
+            </Text>
+            <Text style={styles.helperText}>
+              3. AI contact extraction
+              {processingStage === 'ai_extracting' ? ' — active' : ''}
+            </Text>
+            <Text style={styles.helperText}>4. Extraction ready for review</Text>
+          </View>
         </Card>
       ) : scan.processing_status === 'failed' ? (
         <Card style={styles.errorCard}>
@@ -539,7 +749,8 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
           <Button
             title="Retry OCR Extraction"
             onPress={() => void handleRetryProcessing()}
-            loading={retryMutation.isPending}
+            loading={isLocalProcessing || retryMutation.isPending}
+            disabled={isBusy}
             icon={<Ionicons name="refresh-outline" size={18} color={COLORS.textInverse} />}
           />
         </Card>
@@ -547,12 +758,14 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
         <Card style={styles.statusCard}>
           <Text style={styles.cardHeading}>Ready for OCR Processing</Text>
           <Text style={styles.helperText}>
-            Run OCR and AI entity extraction on your uploaded business card images.
+            Upload completed. Run server-side RapidOCR and AI contact extraction on your card
+            images.
           </Text>
           <Button
             title="Run OCR & Extract Contact"
             onPress={() => void handleStartProcessing()}
-            loading={processMutation.isPending}
+            loading={isLocalProcessing || processMutation.isPending}
+            disabled={isBusy}
             icon={<Ionicons name="sparkles-outline" size={18} color={COLORS.textInverse} />}
           />
         </Card>
@@ -576,6 +789,9 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
                 <Text style={styles.heroSub}>
                   OCR: {extraction.ocr_provider ?? 'unknown'} • Extractor:{' '}
                   {extraction.extraction_provider ?? 'rule-based'}
+                </Text>
+                <Text style={[styles.heroSub, { marginTop: 2 }]}>
+                  Bands: High 90–100% • Medium 70–89% • Low &lt;70% (verify against card)
                 </Text>
               </View>
               <StatusBadge
@@ -627,7 +843,7 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
             <Text style={styles.cardHeading}>Extracted Contact Fields (Editable)</Text>
 
             <View style={styles.fieldGroup}>
-              {renderFieldHeader('Full Name', 'full_name', () => setFullName(''))}
+              {renderFieldHeader('Full Name', 'full_name', () => setFullName(''), (v) => setFullName(v))}
               <TextField
                 label=""
                 value={fullName}
@@ -647,7 +863,7 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
             </View>
 
             <View style={styles.fieldGroup}>
-              {renderFieldHeader('Company Name', 'company', () => setCompanyName(''))}
+              {renderFieldHeader('Company Name', 'company', () => setCompanyName(''), (v) => setCompanyName(v))}
               <TextField
                 label=""
                 value={companyName}
@@ -754,16 +970,23 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
               multiline
             />
 
-            <TextField
-              label="Tags (comma-separated)"
-              value={tagsText}
-              onChangeText={setTagsText}
-              placeholder="e.g. client, conference, partner"
+            <CategoryTagPicker
+              category={category}
+              onChangeCategory={setCategory}
+              tags={tags}
+              onChangeTags={setTags}
             />
 
             {saveFeedback ? <Text style={styles.successText}>{saveFeedback}</Text> : null}
 
             <View style={styles.formActions}>
+              <Button
+                title="AI Enrich & Organize"
+                onPress={() => void handleRunEnrichment()}
+                variant="outline"
+                loading={enrichMutation.isPending}
+                icon={<Ionicons name="sparkles-outline" size={18} color={COLORS.blue600} />}
+              />
               <Button
                 title="Verify & Save Contact"
                 onPress={() => void handleVerifyAndSave()}
@@ -820,6 +1043,12 @@ export function ScanExtractionScreen({ scanId }: ScanExtractionScreenProps) {
               promptNativeConsentAndSave('merge_existing', targetId, mergeFields)
             }
             isSubmitting={saveContactMutation.isPending}
+          />
+          <EnrichmentReviewModal
+            visible={showEnrichModal}
+            result={enrichmentResult}
+            onClose={() => setShowEnrichModal(false)}
+            onApplySelected={handleApplyEnrichmentSuggestions}
           />
         </>
       ) : null}

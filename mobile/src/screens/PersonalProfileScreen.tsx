@@ -25,6 +25,10 @@ export function PersonalProfileScreen() {
   const { updatePersonal, uploadAvatar } = useProfileMutations();
 
   const [fullName, setFullName] = useState('');
+  const [headline, setHeadline] = useState('');
+  const [industry, setIndustry] = useState('');
+  const [location, setLocation] = useState('');
+  const [skillsText, setSkillsText] = useState('');
   const [phone, setPhone] = useState('');
   const [bio, setBio] = useState('');
   const [locale, setLocale] = useState('en');
@@ -35,6 +39,10 @@ export function PersonalProfileScreen() {
   useEffect(() => {
     if (profile) {
       setFullName(profile.full_name ?? '');
+      setHeadline(profile.headline ?? '');
+      setIndustry(profile.industry ?? '');
+      setLocation(profile.location ?? '');
+      setSkillsText((profile.skills ?? []).join(', '));
       setPhone(profile.phone ?? '');
       setBio(profile.bio ?? '');
       setLocale(profile.locale ?? 'en');
@@ -79,8 +87,16 @@ export function PersonalProfileScreen() {
     setSavedNotice(null);
     setSaveError(null);
     try {
+      const parsedSkills = skillsText
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
       await updatePersonal.mutateAsync({
         full_name: fullName.trim() || undefined,
+        headline: headline.trim() || undefined,
+        industry: industry.trim() || undefined,
+        location: location.trim() || undefined,
+        skills: parsedSkills,
         phone: phone.trim() || undefined,
         bio: bio.trim() || undefined,
         locale: locale.trim() || 'en',
@@ -150,6 +166,30 @@ export function PersonalProfileScreen() {
             value={fullName}
             onChangeText={setFullName}
             placeholder="Alex Mercer"
+          />
+          <TextField
+            label="Professional Headline"
+            value={headline}
+            onChangeText={setHeadline}
+            placeholder="Principal Architect • AI & Mobile Systems"
+          />
+          <TextField
+            label="Industry"
+            value={industry}
+            onChangeText={setIndustry}
+            placeholder="Software Engineering"
+          />
+          <TextField
+            label="Location (optional)"
+            value={location}
+            onChangeText={setLocation}
+            placeholder="Bengaluru, IN"
+          />
+          <TextField
+            label="Skills (comma-separated)"
+            value={skillsText}
+            onChangeText={setSkillsText}
+            placeholder="FastAPI, TypeScript, OCR, Product"
           />
           <TextField
             label="Personal Phone"

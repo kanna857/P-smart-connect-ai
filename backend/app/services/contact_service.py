@@ -1,5 +1,6 @@
-"""Authenticated contact vault, duplicate detection, merging & VCF service (Phase 3.3)."""
+"""Authenticated contact vault, smart duplicate detection, enrichment, tags & interaction service."""
 
+from collections import Counter
 from datetime import UTC, datetime
 import logging
 import re
@@ -9,13 +10,23 @@ from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.security import AuthenticatedUser
 from app.database.supabase_client import SupabaseClientProvider
 from app.schemas.contact import (
+    CONTACT_CATEGORIES,
+    ContactEnrichmentRequest,
+    ContactEnrichmentResponse,
+    ContactFacetsResponse,
+    ContactInteractionCreateRequest,
+    ContactInteractionResponse,
+    ContactInteractionUpdateRequest,
+    ContactSortBy,
     DuplicateCheckRequest,
     DuplicateCheckResponse,
     DuplicateMatchItem,
+    FacetCountItem,
     SavedContactCreateRequest,
     SavedContactResponse,
     SavedContactUpdateRequest,
 )
+from app.services.contact_enrichment_service import ContactEnrichmentService
 from app.utils.vcf import generate_saved_contact_vcf, sanitize_vcf_filename
 
 logger = logging.getLogger(__name__)
@@ -32,6 +43,22 @@ _EXTRACTION_TO_CONTACT_FIELD: dict[str, str] = {
     "address": "address",
     "linkedin": "linkedin_url",
     "social_links": "social_links",
+}
+
+_COMPANY_LEGAL_SUFFIXES = {
+    "inc",
+    "incorporated",
+    "llc",
+    "ltd",
+    "limited",
+    "pvt",
+    "private",
+    "corp",
+    "corporation",
+    "co",
+    "gmbh",
+    "plc",
+    "llp",
 }
 
 
@@ -84,6 +111,23 @@ def _normalize_text(raw: str | None) -> str:
     return re.sub(r"\s+", " ", raw.strip().lower())
 
 
+def _normalize_company_name(raw: str | None) -> str:
+    tokens = [
+        tok
+        for tok in re.sub(r"[.,/&()-]+", " ", _normalize_text(raw)).split()
+        if tok and tok not in _COMPANY_LEGAL_SUFFIXES
+    ]
+    return " ".join(tokens)
+
+
+def _name_token_set(raw: str | None) -> set[str]:
+    return {
+        tok
+        for tok in re.sub(r"[.,]+", " ", _normalize_text(raw)).split()
+        if len(tok) >= 2
+    }
+
+
 def _split_name_parts(full_name: str) -> tuple[str | None, str | None]:
     parts = [p for p in full_name.strip().split() if p]
     if not parts:
@@ -94,10 +138,15 @@ def _split_name_parts(full_name: str) -> tuple[str | None, str | None]:
 
 
 class ContactService:
-    """Manages user-owned verified contacts, duplicates, merges, and VCF exports."""
+    """Manages user-owned verified contacts, duplicates, enrichment, tags & interactions."""
 
-    def __init__(self, provider: SupabaseClientProvider) -> None:
+    def __init__(
+        self,
+        provider: SupabaseClientProvider,
+        enrichment_service: ContactEnrichmentService | None = None,
+    ) -> None:
         self._provider = provider
+        self._enrichment = enrichment_service or ContactEnrichmentService()
 
     def _hydrate_scan_flags(
         self, client: Any, user_id: str, rows: list[dict[str, Any]]
@@ -128,6 +177,7 @@ class ContactService:
             scan_meta = scan_map.get(sid)
             hydrated = {
                 **row,
+                "enrichment_metadata": row.get("enrichment_metadata") or {},
                 "has_front_image": bool(scan_meta and scan_meta.get("storage_path")),
                 "has_back_image": bool(scan_meta and scan_meta.get("back_storage_path")),
             }
@@ -223,7 +273,7 @@ class ContactService:
     def check_duplicates(
         self, user: AuthenticatedUser, payload: DuplicateCheckRequest
     ) -> DuplicateCheckResponse:
-        """Compare normalized emails, normalized phones, and name+company against owned contacts."""
+        """Compare normalized emails, phones, and secondary name/company signals cleanly."""
         client = self._provider.get_user_client(user.access_token)
         res = (
             client.table("saved_contacts")
@@ -233,12 +283,14 @@ class ContactService:
         )
         rows = getattr(res, "data", None) or []
 
-        cand_emails = {_normalize_text(e) for e in payload.emails if _normalize_text(e)}
+        cand_emails = [_normalize_text(e) for e in payload.emails if _normalize_text(e)]
+        cand_email_set = set(cand_emails)
         cand_phones = [p.strip() for p in payload.phones if _normalize_phone_digits(p)]
         cand_name = _normalize_text(payload.full_name)
-        cand_company = _normalize_text(payload.company_name)
+        cand_name_tokens = _name_token_set(payload.full_name)
+        cand_company = _normalize_company_name(payload.company_name)
 
-        matched_rows: list[tuple[dict[str, Any], list[str], float]] = []
+        matched_rows: list[tuple[dict[str, Any], list[str], list[str], float]] = []
 
         for row in rows:
             if not isinstance(row, dict):
@@ -247,46 +299,78 @@ class ContactService:
                 continue
 
             reasons: list[str] = []
+            details: list[str] = []
             score = 0.0
 
             existing_emails = {
                 _normalize_text(e)
-                for e in (list(row.get("normalized_emails") or []) + list(row.get("emails") or []) + [row.get("primary_email") or ""])
+                for e in (
+                    list(row.get("normalized_emails") or [])
+                    + list(row.get("emails") or [])
+                    + [row.get("primary_email") or ""]
+                )
                 if _normalize_text(e)
             }
-            if cand_emails and (cand_emails & existing_emails):
+            email_overlap = sorted(cand_email_set & existing_emails)
+            if email_overlap:
                 reasons.append("email")
+                details.append(f"Matched email: {', '.join(email_overlap[:2])}")
                 score += 0.55
 
             existing_phones = [
                 str(p)
-                for p in (list(row.get("normalized_phones") or []) + list(row.get("phones") or []) + [row.get("primary_phone") or ""])
+                for p in (
+                    list(row.get("normalized_phones") or [])
+                    + list(row.get("phones") or [])
+                    + [row.get("primary_phone") or ""]
+                )
                 if str(p).strip()
             ]
-            if cand_phones and any(
-                _phones_match(cp, ep) for cp in cand_phones for ep in existing_phones
-            ):
+            matched_phone_values: list[str] = []
+            for cp in cand_phones:
+                if any(_phones_match(cp, ep) for ep in existing_phones):
+                    if cp not in matched_phone_values:
+                        matched_phone_values.append(cp)
+            if matched_phone_values:
                 reasons.append("phone")
+                details.append(f"Matched normalized phone: {', '.join(matched_phone_values[:2])}")
                 score += 0.55
 
             ex_name = _normalize_text(row.get("full_name"))
-            ex_company = _normalize_text(row.get("company_name"))
-            if cand_name and ex_name and cand_name == ex_name:
+            ex_name_tokens = _name_token_set(row.get("full_name"))
+            ex_company = _normalize_company_name(row.get("company_name"))
+
+            exact_name_match = bool(cand_name and ex_name and cand_name == ex_name)
+            token_name_match = bool(
+                not exact_name_match
+                and len(cand_name_tokens) >= 2
+                and cand_name_tokens == ex_name_tokens
+            )
+            if exact_name_match or token_name_match:
                 if cand_company and ex_company and cand_company == ex_company:
                     reasons.append("name_company")
+                    details.append(
+                        f"Same contact name & company ({row.get('full_name')} @ {row.get('company_name')})"
+                    )
                     score += 0.45
                 elif not cand_company or not ex_company:
                     reasons.append("name")
+                    details.append(f"Same contact name ({row.get('full_name')})")
                     score += 0.30
 
             if reasons:
-                matched_rows.append((row, reasons, round(min(score, 1.0), 2)))
+                matched_rows.append((row, reasons, details, round(min(score, 1.0), 2)))
 
-        matched_rows.sort(key=lambda item: item[2], reverse=True)
+        matched_rows.sort(key=lambda item: item[3], reverse=True)
         hydrated = self._hydrate_scan_flags(client, user.id, [m[0] for m in matched_rows])
         matches = [
-            DuplicateMatchItem(contact=hydrated[idx], match_reasons=reasons, score=score)
-            for idx, (_r, reasons, score) in enumerate(matched_rows)
+            DuplicateMatchItem(
+                contact=hydrated[idx],
+                match_reasons=reasons,
+                match_details=details,
+                score=score,
+            )
+            for idx, (_r, reasons, details, score) in enumerate(matched_rows)
         ]
         return DuplicateCheckResponse(has_duplicates=len(matches) > 0, matches=matches)
 
@@ -308,7 +392,7 @@ class ContactService:
             [_normalize_phone_digits(p) for p in phones if _normalize_phone_digits(p)]
         )
 
-        return {
+        fields: dict[str, Any] = {
             "full_name": full_name,
             "first_name": first_name,
             "last_name": last_name,
@@ -337,6 +421,12 @@ class ContactService:
             "share_address_in_vcf": payload.share_address_in_vcf,
             "share_notes_in_vcf": payload.share_notes_in_vcf,
         }
+        # Only write Phase 3.5 columns when explicitly set so pre-migration-008 schemas stay compatible
+        if payload.category is not None:
+            fields["category"] = payload.category
+        if payload.enrichment_metadata:
+            fields["enrichment_metadata"] = payload.enrichment_metadata
+        return fields
 
     def save_contact(
         self, user: AuthenticatedUser, payload: SavedContactCreateRequest
@@ -384,7 +474,7 @@ class ContactService:
                     "confirmed_fields": confirmed_snapshot or existing_row.get("confirmed_fields") or {},
                 }
             else:
-                # merge_existing: merge ONLY selected fields or non-empty additions cleanly
+                # merge_existing: combine ONLY user-selected fields without silent overwrites
                 selected = set(payload.merge_fields or [])
                 if not selected:
                     raise BadRequestError(
@@ -398,6 +488,7 @@ class ContactService:
                     "job_title",
                     "company_name",
                     "company_tagline",
+                    "category",
                     "address",
                     "linkedin_url",
                     "notes",
@@ -435,6 +526,8 @@ class ContactService:
                     update_data["scanned_card_id"] = scanned_card_id
                 if fields.get("native_contact_id"):
                     update_data["native_contact_id"] = fields["native_contact_id"]
+                if payload.enrichment_metadata:
+                    update_data["enrichment_metadata"] = payload.enrichment_metadata
 
             save_res = (
                 client.table("saved_contacts")
@@ -448,7 +541,6 @@ class ContactService:
                 raise NotFoundError("Unable to update saved contact.")
             persisted = saved_rows[0]
         else:
-            # Avoid conflicting unique extraction link if creating an explicit copy
             extracted_link_id = payload.extracted_contact_id
             if extracted_link_id:
                 existing_link = (
@@ -517,54 +609,187 @@ class ContactService:
         *,
         search: str | None = None,
         tag: str | None = None,
+        tags: list[str] | None = None,
+        category: str | None = None,
+        favorites_only: bool = False,
         recent_only: bool = False,
+        sort_by: ContactSortBy = "recent",
+        limit: int = 100,
+        offset: int = 0,
     ) -> list[SavedContactResponse]:
+        """Search, filter by category/tags, and sort owned contacts cleanly at scale."""
         client = self._provider.get_user_client(user.access_token)
-        res = (
+        query = (
             client.table("saved_contacts")
             .select("*")
             .eq("user_id", user.id)
-            .order("created_at", desc=True)
-            .limit(10 if recent_only else 200)
-            .execute()
         )
+        if category:
+            query = query.eq("category", category)
+        if favorites_only:
+            query = query.eq("is_favorite", True)
+
+        order_col = "created_at"
+        order_desc = True
+        if sort_by == "alphabetical_asc":
+            order_col = "full_name"
+            order_desc = False
+        elif sort_by == "alphabetical_desc":
+            order_col = "full_name"
+            order_desc = True
+        elif sort_by == "updated":
+            order_col = "updated_at"
+            order_desc = True
+
+        has_client_filter = bool(search or tag or tags)
+        fetch_cap = 10 if recent_only and not has_client_filter else (1000 if has_client_filter else max(1, min(limit, 500)))
+        query = query.order(order_col, desc=order_desc)
+        if not has_client_filter and offset > 0 and hasattr(query, "range"):
+            query = query.range(offset, offset + fetch_cap - 1)
+        else:
+            query = query.limit(fetch_cap)
+
+        res = query.execute()
         rows = [r for r in (getattr(res, "data", None) or []) if isinstance(r, dict)]
 
         if search:
-            q = search.strip().lower()
-            q_digits = _normalize_phone_digits(q)
+            raw_q = search.strip().lower()
+            terms = [t for t in raw_q.split() if t]
             filtered: list[dict[str, Any]] = []
             for row in rows:
                 haystack = " ".join(
                     [
                         str(row.get("full_name") or ""),
+                        str(row.get("first_name") or ""),
+                        str(row.get("last_name") or ""),
                         str(row.get("company_name") or ""),
                         str(row.get("job_title") or ""),
+                        str(row.get("category") or ""),
                         str(row.get("primary_email") or ""),
                         " ".join(row.get("emails") or []),
                         str(row.get("primary_phone") or ""),
                         " ".join(row.get("phones") or []),
+                        " ".join(row.get("websites") or []),
+                        str(row.get("address") or ""),
                         " ".join(row.get("tags") or []),
+                        str(row.get("notes") or ""),
                     ]
                 ).lower()
-                if q in haystack:
+                norm_phones = [str(np) for np in (row.get("normalized_phones") or [])]
+
+                def _term_matches(term: str) -> bool:
+                    if term in haystack:
+                        return True
+                    t_digits = _normalize_phone_digits(term)
+                    if t_digits and len(t_digits) >= 3:
+                        return any(t_digits in np for np in norm_phones)
+                    return False
+
+                if terms and all(_term_matches(t) for t in terms):
                     filtered.append(row)
-                    continue
-                if q_digits and len(q_digits) >= 3:
-                    norm_phones = row.get("normalized_phones") or []
-                    if any(q_digits in str(np) for np in norm_phones):
-                        filtered.append(row)
             rows = filtered
 
-        if tag:
-            t_low = tag.strip().lower()
+        combined_tags = _dedupe_list(
+            ([tag] if tag else []) + (list(tags) if tags else []),
+            lower=True,
+        )
+        if combined_tags:
             rows = [
                 row
                 for row in rows
-                if any(str(t).strip().lower() == t_low for t in (row.get("tags") or []))
+                if all(
+                    t_low in {str(ct).strip().lower() for ct in (row.get("tags") or [])}
+                    for t_low in combined_tags
+                )
             ]
 
+        if category:
+            rows = [row for row in rows if row.get("category") == category]
+        if favorites_only:
+            rows = [row for row in rows if bool(row.get("is_favorite"))]
+
+        # Deterministic sorting regardless of query backend
+        if sort_by == "alphabetical_asc":
+            rows.sort(key=lambda r: str(r.get("full_name") or "").lower())
+        elif sort_by == "alphabetical_desc":
+            rows.sort(key=lambda r: str(r.get("full_name") or "").lower(), reverse=True)
+        elif sort_by == "updated":
+            rows.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+        else:
+            rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+
+        if recent_only:
+            rows = rows[:10]
+        elif has_client_filter and (offset > 0 or limit < len(rows)):
+            rows = rows[offset : offset + limit]
+
         return self._hydrate_scan_flags(client, user.id, rows)
+
+    def get_facets(self, user: AuthenticatedUser) -> ContactFacetsResponse:
+        """Return category counts and distinct custom tags owned by the user."""
+        client = self._provider.get_user_client(user.access_token)
+        res = (
+            client.table("saved_contacts")
+            .select("id, category, tags")
+            .eq("user_id", user.id)
+            .execute()
+        )
+        rows = [r for r in (getattr(res, "data", None) or []) if isinstance(r, dict)]
+        cat_counts: Counter[str] = Counter()
+        tag_counts: Counter[str] = Counter()
+        tag_display: dict[str, str] = {}
+
+        for row in rows:
+            cat = row.get("category")
+            if cat in CONTACT_CATEGORIES:
+                cat_counts[str(cat)] += 1
+            for raw_tag in (row.get("tags") or []):
+                cleaned = str(raw_tag).strip()
+                if not cleaned:
+                    continue
+                low = cleaned.lower()
+                tag_counts[low] += 1
+                tag_display.setdefault(low, cleaned)
+
+        predefined = [
+            FacetCountItem(name=cat, count=cat_counts.get(cat, 0))
+            for cat in CONTACT_CATEGORIES
+        ]
+        custom = [
+            FacetCountItem(name=tag_display[low], count=cnt)
+            for low, cnt in sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        return ContactFacetsResponse(
+            predefined_categories=predefined,
+            custom_tags=custom,
+            total_contacts=len(rows),
+        )
+
+    def enrich_contact(
+        self, user: AuthenticatedUser, payload: ContactEnrichmentRequest
+    ) -> ContactEnrichmentResponse:
+        """Analyze contact details without mutating records or fabricating missing values."""
+        effective = payload
+        if payload.contact_id:
+            client = self._provider.get_user_client(user.access_token)
+            row = self._get_owned_contact_row(client, user.id, payload.contact_id)
+            effective = ContactEnrichmentRequest(
+                contact_id=payload.contact_id,
+                full_name=payload.full_name if payload.full_name is not None else row.get("full_name"),
+                job_title=payload.job_title if payload.job_title is not None else row.get("job_title"),
+                company_name=payload.company_name if payload.company_name is not None else row.get("company_name"),
+                company_tagline=payload.company_tagline if payload.company_tagline is not None else row.get("company_tagline"),
+                category=payload.category if payload.category is not None else row.get("category"),
+                emails=payload.emails if payload.emails else list(row.get("emails") or []),
+                phones=payload.phones if payload.phones else list(row.get("phones") or []),
+                websites=payload.websites if payload.websites else list(row.get("websites") or []),
+                address=payload.address if payload.address is not None else row.get("address"),
+                linkedin_url=payload.linkedin_url if payload.linkedin_url is not None else row.get("linkedin_url"),
+                social_links=payload.social_links if payload.social_links else list(row.get("social_links") or []),
+                tags=payload.tags if payload.tags else list(row.get("tags") or []),
+                notes=payload.notes if payload.notes is not None else row.get("notes"),
+            )
+        return self._enrichment.analyze(effective)
 
     def get_contact(self, user: AuthenticatedUser, contact_id: str) -> SavedContactResponse:
         client = self._provider.get_user_client(user.access_token)
@@ -656,6 +881,114 @@ class ContactService:
         )
         logger.info("Deleted saved contact %s", contact_id)
         return {"message": "Saved contact deleted.", "id": contact_id}
+
+    def list_interactions(
+        self, user: AuthenticatedUser, contact_id: str
+    ) -> list[ContactInteractionResponse]:
+        """List private meeting & interaction entries belonging to the owned contact."""
+        client = self._provider.get_user_client(user.access_token)
+        self._get_owned_contact_row(client, user.id, contact_id)
+        res = (
+            client.table("contact_interactions")
+            .select("*")
+            .eq("user_id", user.id)
+            .eq("contact_id", contact_id)
+            .order("interaction_date", desc=True)
+            .limit(100)
+            .execute()
+        )
+        rows = [r for r in (getattr(res, "data", None) or []) if isinstance(r, dict)]
+        rows.sort(key=lambda r: str(r.get("interaction_date") or ""), reverse=True)
+        return [ContactInteractionResponse(**row) for row in rows]
+
+    def create_interaction(
+        self,
+        user: AuthenticatedUser,
+        contact_id: str,
+        payload: ContactInteractionCreateRequest,
+    ) -> ContactInteractionResponse:
+        """Create an owner-private interaction record linked to an owned contact."""
+        client = self._provider.get_user_client(user.access_token)
+        self._get_owned_contact_row(client, user.id, contact_id)
+        insert_row = {
+            "user_id": user.id,
+            "contact_id": contact_id,
+            "interaction_type": payload.interaction_type,
+            "interaction_date": (payload.interaction_date or datetime.now(UTC)).isoformat(),
+            "location": _clean_str(payload.location),
+            "notes": payload.notes.strip(),
+        }
+        res = client.table("contact_interactions").insert(insert_row).execute()
+        rows = getattr(res, "data", None) or []
+        if not rows or not isinstance(rows[0], dict):
+            raise BadRequestError("Unable to record interaction.")
+        logger.info("Recorded interaction %s for contact %s", rows[0].get("id"), contact_id)
+        return ContactInteractionResponse(**rows[0])
+
+    def update_interaction(
+        self,
+        user: AuthenticatedUser,
+        contact_id: str,
+        interaction_id: str,
+        payload: ContactInteractionUpdateRequest,
+    ) -> ContactInteractionResponse:
+        """Edit an owner-private interaction entry."""
+        client = self._provider.get_user_client(user.access_token)
+        self._get_owned_contact_row(client, user.id, contact_id)
+        updates = payload.model_dump(exclude_unset=True)
+        if not updates:
+            raise BadRequestError("No fields provided to update interaction.")
+        if "interaction_date" in updates and updates["interaction_date"] is not None:
+            updates["interaction_date"] = updates["interaction_date"].isoformat()
+        if "location" in updates and isinstance(updates["location"], str):
+            updates["location"] = _clean_str(updates["location"])
+        if "notes" in updates and isinstance(updates["notes"], str):
+            updates["notes"] = updates["notes"].strip()
+
+        res = (
+            client.table("contact_interactions")
+            .update(updates)
+            .eq("id", interaction_id)
+            .eq("contact_id", contact_id)
+            .eq("user_id", user.id)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+        if not rows or not isinstance(rows[0], dict):
+            raise NotFoundError("Interaction entry not found.")
+        return ContactInteractionResponse(**rows[0])
+
+    def delete_interaction(
+        self,
+        user: AuthenticatedUser,
+        contact_id: str,
+        interaction_id: str,
+    ) -> dict[str, str]:
+        """Delete an owner-private interaction entry."""
+        client = self._provider.get_user_client(user.access_token)
+        self._get_owned_contact_row(client, user.id, contact_id)
+        existing = (
+            client.table("contact_interactions")
+            .select("id")
+            .eq("id", interaction_id)
+            .eq("contact_id", contact_id)
+            .eq("user_id", user.id)
+            .limit(1)
+            .execute()
+        )
+        if not (getattr(existing, "data", None) or []):
+            raise NotFoundError("Interaction entry not found.")
+
+        (
+            client.table("contact_interactions")
+            .delete()
+            .eq("id", interaction_id)
+            .eq("contact_id", contact_id)
+            .eq("user_id", user.id)
+            .execute()
+        )
+        logger.info("Deleted interaction %s", interaction_id)
+        return {"message": "Interaction deleted.", "id": interaction_id}
 
     def export_contact_vcf(
         self,

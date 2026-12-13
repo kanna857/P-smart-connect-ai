@@ -52,6 +52,7 @@ def generate_business_card_vcf(
     ]
 
     show_company = (not respect_privacy) or bool(profile.get("show_company", True))
+    show_location = (not respect_privacy) or bool(profile.get("show_location", True))
     if show_company:
         company = profile.get("company_name")
         department = profile.get("department")
@@ -60,7 +61,7 @@ def generate_business_card_vcf(
             if department:
                 org_value = f"{org_value};{_escape_vcf_value(str(department))}"
             lines.append(f"ORG:{org_value}")
-        office = profile.get("office_location")
+        office = profile.get("office_location") if show_location else None
         if office:
             lines.append(f"ADR;TYPE=WORK:;;{_escape_vcf_value(str(office))};;;;")
 

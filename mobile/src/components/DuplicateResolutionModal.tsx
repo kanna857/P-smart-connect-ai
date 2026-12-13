@@ -22,6 +22,7 @@ const MERGEABLE_FIELD_LABELS: Array<{ key: string; label: string }> = [
   { key: 'websites', label: 'Websites' },
   { key: 'job_title', label: 'Designation' },
   { key: 'company_name', label: 'Company' },
+  { key: 'category', label: 'Category' },
   { key: 'address', label: 'Address' },
   { key: 'linkedin_url', label: 'LinkedIn' },
   { key: 'notes', label: 'Append Notes' },
@@ -94,18 +95,27 @@ export function DuplicateResolutionModal({
                         tone="warning"
                       />
                     </View>
+                    {match.match_details && match.match_details.length > 0 ? (
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.warning }}>
+                        {match.match_details.join(' • ')}
+                      </Text>
+                    ) : null}
                     {match.contact.job_title || match.contact.company_name ? (
                       <Text style={styles.matchMeta}>
-                        {[match.contact.job_title, match.contact.company_name]
+                        {[match.contact.job_title, match.contact.company_name, match.contact.category]
                           .filter(Boolean)
                           .join(' • ')}
                       </Text>
                     ) : null}
-                    {match.contact.primary_email ? (
-                      <Text style={styles.matchMeta}>{match.contact.primary_email}</Text>
+                    {match.contact.emails.length > 0 ? (
+                      <Text style={styles.matchMeta}>
+                        Emails: {match.contact.emails.join(', ')}
+                      </Text>
                     ) : null}
-                    {match.contact.primary_phone ? (
-                      <Text style={styles.matchMeta}>{match.contact.primary_phone}</Text>
+                    {match.contact.phones.length > 0 ? (
+                      <Text style={styles.matchMeta}>
+                        Phones: {match.contact.phones.join(', ')}
+                      </Text>
                     ) : null}
                   </Card>
                 </Pressable>

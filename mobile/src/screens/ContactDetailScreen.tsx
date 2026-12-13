@@ -3,7 +3,9 @@ import {
   Alert,
   Image,
   Linking,
+  Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -15,6 +17,9 @@ import { useRouter } from 'expo-router';
 import {
   Button,
   Card,
+  CategoryTagPicker,
+  DuplicateResolutionModal,
+  EnrichmentReviewModal,
   ErrorView,
   LoadingView,
   ScreenContainer,
@@ -23,8 +28,15 @@ import {
 } from '@/src/components';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
 import {
+  useCheckDuplicates,
+  useContactInteractions,
+  useCreateInteraction,
+  useDeleteInteraction,
   useDeleteSavedContact,
+  useEnrichContact,
+  useSaveContact,
   useSavedContactDetail,
+  useUpdateInteraction,
   useUpdateSavedContact,
 } from '@/src/hooks/useContacts';
 import { useSignedCardImageUrl } from '@/src/hooks/useScans';
@@ -33,7 +45,15 @@ import {
   openDeviceContactSettings,
   saveToNativePhonebook,
 } from '@/src/services/nativeContacts';
-import type { CardSide } from '@/src/types/api';
+import type {
+  CardSide,
+  ContactCategory,
+  ContactEnrichmentResult,
+  ContactInteractionRecord,
+  DuplicateMatchItem,
+  EnrichmentSuggestionItem,
+  InteractionType,
+} from '@/src/types/api';
 import { exportSavedContactVcf } from '@/src/utils/vcf';
 
 interface ContactDetailScreenProps {
@@ -47,11 +67,31 @@ function parseList(raw: string): string[] {
     .filter((v) => v.length > 0);
 }
 
+const INTERACTION_TYPES: Array<{ key: InteractionType; label: string }> = [
+  { key: 'meeting', label: 'Meeting' },
+  { key: 'call', label: 'Call' },
+  { key: 'coffee', label: 'Coffee' },
+  { key: 'conference', label: 'Conference' },
+  { key: 'email', label: 'Email' },
+  { key: 'follow_up', label: 'Follow-up' },
+  { key: 'other', label: 'Other' },
+];
+
 export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
   const router = useRouter();
   const { data: contact, isLoading, error, refetch } = useSavedContactDetail(contactId);
+  const {
+    data: interactions,
+    isLoading: interactionsLoading,
+  } = useContactInteractions(contactId);
   const updateMutation = useUpdateSavedContact();
   const deleteMutation = useDeleteSavedContact();
+  const enrichMutation = useEnrichContact();
+  const checkDupMutation = useCheckDuplicates();
+  const saveContactMutation = useSaveContact();
+  const createInteractionMutation = useCreateInteraction(contactId);
+  const updateInteractionMutation = useUpdateInteraction(contactId);
+  const deleteInteractionMutation = useDeleteInteraction(contactId);
 
   const { data: frontImage } = useSignedCardImageUrl(
     contact?.scanned_card_id ?? '',
@@ -83,25 +123,41 @@ export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
   const [fullName, setFullName] = useState('');
   const [jobTitle, setJobTitle] = useState('');
   const [companyName, setCompanyName] = useState('');
+  const [category, setCategory] = useState<ContactCategory | null>(null);
   const [phonesText, setPhonesText] = useState('');
   const [emailsText, setEmailsText] = useState('');
   const [websitesText, setWebsitesText] = useState('');
   const [address, setAddress] = useState('');
   const [linkedinUrl, setLinkedinUrl] = useState('');
-  const [tagsText, setTagsText] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
+
+  // Phase 3.5 AI Enrichment, Duplicates & Interaction Modal state
+  const [enrichResult, setEnrichResult] = useState<ContactEnrichmentResult | null>(null);
+  const [showEnrichModal, setShowEnrichModal] = useState(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<DuplicateMatchItem[]>([]);
+  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
+
+  const [showInteractionModal, setShowInteractionModal] = useState(false);
+  const [editingInteractionId, setEditingInteractionId] = useState<string | null>(null);
+  const [interactionType, setInteractionType] = useState<InteractionType>('meeting');
+  const [interactionDateText, setInteractionDateText] = useState('');
+  const [interactionLocation, setInteractionLocation] = useState('');
+  const [interactionNotes, setInteractionNotes] = useState('');
+  const [interactionError, setInteractionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!contact) return;
     setFullName(contact.full_name);
     setJobTitle(contact.job_title ?? '');
     setCompanyName(contact.company_name ?? '');
+    setCategory(contact.category ?? null);
     setPhonesText(contact.phones.join('\n'));
     setEmailsText(contact.emails.join('\n'));
     setWebsitesText(contact.websites.join('\n'));
     setAddress(contact.address ?? '');
     setLinkedinUrl(contact.linkedin_url ?? '');
-    setTagsText(contact.tags.join(', '));
+    setTags(contact.tags);
     setNotes(contact.notes ?? '');
 
     setShareEmail(contact.share_email_in_vcf);
@@ -125,12 +181,13 @@ export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
           full_name: fullName.trim(),
           job_title: jobTitle.trim() || null,
           company_name: companyName.trim() || null,
+          category,
           phones: parseList(phonesText),
           emails: parseList(emailsText),
           websites: parseList(websitesText),
           address: address.trim() || null,
           linkedin_url: linkedinUrl.trim() || null,
-          tags: parseList(tagsText),
+          tags,
           notes: notes.trim() || null,
         },
       });
@@ -232,6 +289,152 @@ export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
     }
   };
 
+  const handleEnrichContact = async () => {
+    if (!contact) return;
+    setErrorNotice(null);
+    setStatusNotice(null);
+    try {
+      const res = await enrichMutation.mutateAsync({ contact_id: contact.id });
+      setEnrichResult(res);
+      setShowEnrichModal(true);
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Unable to enrich contact.');
+    }
+  };
+
+  const handleApplyEnrichment = async (selected: EnrichmentSuggestionItem[]) => {
+    if (!contact || selected.length === 0) {
+      setShowEnrichModal(false);
+      return;
+    }
+    const patch: Record<string, unknown> = {
+      enrichment_metadata: {
+        provider: enrichResult?.provider ?? 'smartconnect-rule-enrichment',
+        confirmed_at: new Date().toISOString(),
+        accepted_fields: selected.map((s) => s.field),
+      },
+    };
+    selected.forEach((sug) => {
+      patch[sug.field] = sug.suggested_value;
+    });
+    try {
+      await updateMutation.mutateAsync({
+        contactId: contact.id,
+        payload: patch,
+      });
+      setShowEnrichModal(false);
+      setStatusNotice(`Confirmed & saved ${selected.length} AI suggestion(s).`);
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Unable to save enriched contact fields.');
+    }
+  };
+
+  const handleCheckDuplicates = async () => {
+    if (!contact) return;
+    setErrorNotice(null);
+    setStatusNotice(null);
+    try {
+      const res = await checkDupMutation.mutateAsync({
+        full_name: contact.full_name,
+        company_name: contact.company_name,
+        emails: contact.emails,
+        phones: contact.phones,
+        exclude_contact_id: contact.id,
+      });
+      if (!res.has_duplicates || res.matches.length === 0) {
+        setStatusNotice('No duplicate contacts detected for this entry.');
+        return;
+      }
+      setDuplicateMatches(res.matches);
+      setShowDuplicateModal(true);
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Unable to check duplicates.');
+    }
+  };
+
+  const openNewInteractionModal = () => {
+    setEditingInteractionId(null);
+    setInteractionType('meeting');
+    setInteractionDateText(new Date().toISOString().slice(0, 16).replace('T', ' '));
+    setInteractionLocation('');
+    setInteractionNotes('');
+    setInteractionError(null);
+    setShowInteractionModal(true);
+  };
+
+  const openEditInteractionModal = (entry: ContactInteractionRecord) => {
+    setEditingInteractionId(entry.id);
+    setInteractionType(entry.interaction_type);
+    setInteractionDateText(entry.interaction_date.slice(0, 16).replace('T', ' '));
+    setInteractionLocation(entry.location ?? '');
+    setInteractionNotes(entry.notes);
+    setInteractionError(null);
+    setShowInteractionModal(true);
+  };
+
+  const handleSaveInteraction = async () => {
+    setInteractionError(null);
+    const trimmedNotes = interactionNotes.trim();
+    if (!trimmedNotes && !interactionLocation.trim()) {
+      setInteractionError('Enter a location or notes for this interaction.');
+      return;
+    }
+    let isoDate: string | undefined;
+    if (interactionDateText.trim()) {
+      const parsed = new Date(interactionDateText.trim().replace(' ', 'T'));
+      if (Number.isNaN(parsed.getTime())) {
+        setInteractionError('Invalid date/time format. Use YYYY-MM-DD HH:MM.');
+        return;
+      }
+      isoDate = parsed.toISOString();
+    }
+
+    try {
+      if (editingInteractionId) {
+        await updateInteractionMutation.mutateAsync({
+          interactionId: editingInteractionId,
+          payload: {
+            interaction_type: interactionType,
+            interaction_date: isoDate,
+            location: interactionLocation.trim() || null,
+            notes: trimmedNotes,
+          },
+        });
+        setStatusNotice('Interaction entry updated.');
+      } else {
+        await createInteractionMutation.mutateAsync({
+          interaction_type: interactionType,
+          interaction_date: isoDate,
+          location: interactionLocation.trim() || null,
+          notes: trimmedNotes,
+        });
+        setStatusNotice('Interaction recorded privately.');
+      }
+      setShowInteractionModal(false);
+    } catch (err) {
+      setInteractionError(err instanceof Error ? err.message : 'Unable to save interaction.');
+    }
+  };
+
+  const handleDeleteInteraction = (entry: ContactInteractionRecord) => {
+    Alert.alert(
+      'Delete Interaction',
+      'Remove this interaction entry from your private history?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            void deleteInteractionMutation.mutateAsync(entry.id).then(() => {
+              setStatusNotice('Interaction deleted.');
+            });
+          },
+        },
+      ]
+    );
+  };
+
   const handleDeleteContact = () => {
     if (!contact) return;
     Alert.alert(
@@ -307,6 +510,7 @@ export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
         ) : null}
         <View style={styles.badgeRow}>
           <StatusBadge label={`Source: ${contact.source}`} tone="navy" />
+          {contact.category ? <StatusBadge label={contact.category} tone="blue" /> : null}
           {contact.native_contact_id ? (
             <StatusBadge label="In Phonebook" tone="success" />
           ) : null}
@@ -352,7 +556,12 @@ export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
           <TextField label="Websites (one per line)" value={websitesText} onChangeText={setWebsitesText} autoCapitalize="none" multiline />
           <TextField label="Address" value={address} onChangeText={setAddress} multiline />
           <TextField label="LinkedIn URL" value={linkedinUrl} onChangeText={setLinkedinUrl} autoCapitalize="none" />
-          <TextField label="Tags (comma-separated)" value={tagsText} onChangeText={setTagsText} />
+          <CategoryTagPicker
+            category={category}
+            onChangeCategory={setCategory}
+            tags={tags}
+            onChangeTags={setTags}
+          />
           <TextField label="Personal Notes" value={notes} onChangeText={setNotes} multiline />
           <Button
             title="Save Changes"
@@ -414,6 +623,22 @@ export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
               <Text style={styles.infoText}>{contact.notes}</Text>
             </View>
           ) : null}
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+            <Button
+              title="AI Enrich Details"
+              onPress={() => void handleEnrichContact()}
+              variant="outline"
+              loading={enrichMutation.isPending}
+              icon={<Ionicons name="sparkles-outline" size={16} color={COLORS.blue600} />}
+            />
+            <Button
+              title="Check Duplicates"
+              onPress={() => void handleCheckDuplicates()}
+              variant="outline"
+              loading={checkDupMutation.isPending}
+              icon={<Ionicons name="git-compare-outline" size={16} color={COLORS.navy900} />}
+            />
+          </View>
         </Card>
       )}
 
@@ -488,6 +713,56 @@ export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
         />
       </Card>
 
+      <Card style={styles.sectionCard}>
+        <View style={styles.topBar}>
+          <Text style={styles.sectionTitle}>Interaction History</Text>
+          <Button
+            title="Log"
+            onPress={openNewInteractionModal}
+            variant="outline"
+            icon={<Ionicons name="add-circle-outline" size={16} color={COLORS.blue600} />}
+          />
+        </View>
+        {interactionsLoading ? (
+          <Text style={styles.mutedText}>Loading private interaction notes...</Text>
+        ) : !interactions || interactions.length === 0 ? (
+          <Text style={styles.mutedText}>
+            No meetings or follow-ups recorded yet. All entries stay private to your account.
+          </Text>
+        ) : (
+          interactions.map((entry) => (
+            <View
+              key={entry.id}
+              style={{
+                padding: 12,
+                borderRadius: RADII.md,
+                backgroundColor: COLORS.surface,
+                borderWidth: 1,
+                borderColor: COLORS.border,
+                gap: 4,
+              }}
+            >
+              <View style={styles.topBar}>
+                <StatusBadge label={entry.interaction_type.replace('_', ' ').toUpperCase()} tone="blue" />
+                <View style={{ flexDirection: 'row', gap: 12 }}>
+                  <Pressable onPress={() => openEditInteractionModal(entry)} hitSlop={8}>
+                    <Ionicons name="create-outline" size={18} color={COLORS.blue600} />
+                  </Pressable>
+                  <Pressable onPress={() => handleDeleteInteraction(entry)} hitSlop={8}>
+                    <Ionicons name="trash-outline" size={18} color={COLORS.error} />
+                  </Pressable>
+                </View>
+              </View>
+              <Text style={{ fontSize: 12, color: COLORS.textMuted, fontWeight: '600' }}>
+                {new Date(entry.interaction_date).toLocaleString()}
+                {entry.location ? ` • ${entry.location}` : ''}
+              </Text>
+              {entry.notes ? <Text style={styles.infoText}>{entry.notes}</Text> : null}
+            </View>
+          ))
+        )}
+      </Card>
+
       <Button
         title="Delete Contact"
         onPress={handleDeleteContact}
@@ -495,6 +770,160 @@ export function ContactDetailScreen({ contactId }: ContactDetailScreenProps) {
         loading={deleteMutation.isPending}
         icon={<Ionicons name="trash-outline" size={18} color={COLORS.error} />}
       />
+
+      <EnrichmentReviewModal
+        visible={showEnrichModal}
+        result={enrichResult}
+        onClose={() => setShowEnrichModal(false)}
+        onApplySelected={(items) => void handleApplyEnrichment(items)}
+        isApplying={updateMutation.isPending}
+      />
+
+      <DuplicateResolutionModal
+        visible={showDuplicateModal}
+        matches={duplicateMatches}
+        onCancel={() => setShowDuplicateModal(false)}
+        onSaveAsNew={() => setShowDuplicateModal(false)}
+        onUpdateExisting={(targetId) => {
+          void saveContactMutation
+            .mutateAsync({
+              full_name: contact.full_name,
+              job_title: contact.job_title,
+              company_name: contact.company_name,
+              category: contact.category ?? null,
+              emails: contact.emails,
+              phones: contact.phones,
+              websites: contact.websites,
+              address: contact.address,
+              linkedin_url: contact.linkedin_url,
+              social_links: contact.social_links,
+              tags: contact.tags,
+              notes: contact.notes,
+              duplicate_action: 'update_existing',
+              target_contact_id: targetId,
+            })
+            .then(() => {
+              setShowDuplicateModal(false);
+              setStatusNotice('Updated selected existing contact.');
+            });
+        }}
+        onMergeExisting={(targetId, mergeFields) => {
+          void saveContactMutation
+            .mutateAsync({
+              full_name: contact.full_name,
+              job_title: contact.job_title,
+              company_name: contact.company_name,
+              category: contact.category ?? null,
+              emails: contact.emails,
+              phones: contact.phones,
+              websites: contact.websites,
+              address: contact.address,
+              linkedin_url: contact.linkedin_url,
+              social_links: contact.social_links,
+              tags: contact.tags,
+              notes: contact.notes,
+              duplicate_action: 'merge_existing',
+              target_contact_id: targetId,
+              merge_fields: mergeFields,
+            })
+            .then(() => {
+              setShowDuplicateModal(false);
+              setStatusNotice('Merged selected fields cleanly.');
+            });
+        }}
+        isSubmitting={saveContactMutation.isPending}
+      />
+
+      <Modal
+        visible={showInteractionModal}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowInteractionModal(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(6, 14, 27, 0.65)',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: COLORS.background,
+              borderTopLeftRadius: RADII.lg,
+              borderTopRightRadius: RADII.lg,
+              padding: SPACING.lg,
+              maxHeight: '88%',
+              gap: SPACING.sm,
+            }}
+          >
+            <View style={styles.topBar}>
+              <Text style={styles.sectionTitle}>
+                {editingInteractionId ? 'Edit Interaction' : 'Log Interaction'}
+              </Text>
+              <Pressable onPress={() => setShowInteractionModal(false)} hitSlop={8}>
+                <Ionicons name="close" size={22} color={COLORS.textSecondary} />
+              </Pressable>
+            </View>
+            <ScrollView contentContainerStyle={{ gap: SPACING.sm }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs }}>
+                {INTERACTION_TYPES.map((item) => {
+                  const active = interactionType === item.key;
+                  return (
+                    <Pressable
+                      key={item.key}
+                      onPress={() => setInteractionType(item.key)}
+                      style={{
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                        borderRadius: RADII.pill,
+                        backgroundColor: active ? COLORS.navy900 : COLORS.surface,
+                        borderWidth: 1,
+                        borderColor: active ? COLORS.navy900 : COLORS.border,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '600',
+                          color: active ? COLORS.textInverse : COLORS.textSecondary,
+                        }}
+                      >
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <TextField
+                label="Date & Time (YYYY-MM-DD HH:MM)"
+                value={interactionDateText}
+                onChangeText={setInteractionDateText}
+                placeholder="2026-12-13 18:30"
+              />
+              <TextField
+                label="Location"
+                value={interactionLocation}
+                onChangeText={setInteractionLocation}
+                placeholder="e.g. Hyderabad Tech Hub, Zoom Call"
+              />
+              <TextField
+                label="Notes"
+                value={interactionNotes}
+                onChangeText={setInteractionNotes}
+                placeholder="Key topics discussed and next steps..."
+                multiline
+              />
+              {interactionError ? <Text style={styles.errorText}>{interactionError}</Text> : null}
+              <Button
+                title={editingInteractionId ? 'Update Interaction' : 'Save Interaction'}
+                onPress={() => void handleSaveInteraction()}
+                loading={createInteractionMutation.isPending || updateInteractionMutation.isPending}
+              />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 }

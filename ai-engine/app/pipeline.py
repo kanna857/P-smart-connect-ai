@@ -190,6 +190,19 @@ class CardExtractionOrchestrator:
             for k, vals in back_extracted.evidence.items():
                 combined_evidence.setdefault(k, []).extend(vals)
 
+        combined_candidates: dict[str, list[str]] = {}
+        for k, vals in front_extracted.candidates.items():
+            combined_candidates.setdefault(k, [])
+            for v in vals:
+                if v not in combined_candidates[k]:
+                    combined_candidates[k].append(v)
+        if back_extracted:
+            for k, vals in back_extracted.candidates.items():
+                combined_candidates.setdefault(k, [])
+                for v in vals:
+                    if v not in combined_candidates[k]:
+                        combined_candidates[k].append(v)
+
         all_anomalies = list(front_extracted.anomalies) + (
             list(back_extracted.anomalies) if back_extracted else []
         )
@@ -231,6 +244,7 @@ class CardExtractionOrchestrator:
             is_blurry=any_blurry,
             anomaly_fields=anomaly_fields,
             confirmation_reasons=confirmation_reasons,
+            candidates_map=combined_candidates,
             used_llm=used_llm,
         )
 

@@ -35,14 +35,14 @@ from app.extraction.ocr_normalizer import (
 logger = logging.getLogger(__name__)
 
 _SYSTEM_PROMPT = """You are a precision business-card entity parser for SmartConnect AI.
-Convert the supplied layout-annotated OCR text into strict JSON matching the schema below.
+Convert the supplied layout- and height-annotated OCR text into strict JSON matching the schema below.
 
 STRICT RULES:
 1. NEVER invent or guess missing fields. Return null for missing strings and [] for missing arrays.
-2. Preserve original Unicode scripts (Hindi, Telugu, Japanese, Latin) verbatim.
-3. designation = job_title. Return first_name and last_name split accurately when full_name is present.
-4. For phones, preserve country codes when present and clean stray spaces (e.g., "+ 1 415" -> "+1 415").
-5. If OCR contains uncertain errors (AI vs Al confusion, missing dot in email like user@companyai, damaged URL scheme like https/domain, ambiguous columns), include suggested candidates in uncertain_flags instead of presenting uncertain guesses as 100% certain.
+2. Preserve printed spelling and Unicode scripts (Hindi, Telugu, Japanese, Latin) verbatim. NEVER translate, rename, or substitute an unusual personal or company name with a more familiar name.
+3. Preserve phone digits and email local parts accurately. Use height (h=...) and vertical position (y=...) to distinguish prominent brand headers (company) from taglines, designation (job_title), and personal names (full_name).
+4. Return first_name and last_name split accurately when full_name is present.
+5. If OCR evidence is ambiguous between multiple possible names or company strings, populate ambiguous_candidates and uncertain_flags instead of silently guessing.
 6. Every populated field MUST cite exact matching source OCR lines in "evidence".
 
 OUTPUT STRICT JSON ONLY:
@@ -61,6 +61,7 @@ OUTPUT STRICT JSON ONLY:
   "social_links": string[],
   "additional_info": string[],
   "evidence": { "<field_name>": string[] },
+  "ambiguous_candidates": { "<field_name>": string[] },
   "uncertain_flags": [
     {
       "field": string,
@@ -95,6 +96,7 @@ class _LLMContactJSONPayload(BaseModel):
     social_links: list[str] = Field(default_factory=list)
     additional_info: list[str] = Field(default_factory=list)
     evidence: dict[str, list[str]] = Field(default_factory=dict)
+    ambiguous_candidates: dict[str, list[str]] = Field(default_factory=dict)
     uncertain_flags: list[_UncertainFlagPayload] = Field(default_factory=list)
 
 
@@ -123,6 +125,11 @@ def _is_grounded_in_ocr(candidate: str, compact_ocr: str) -> bool:
         return cand_compact in compact_ocr
     hits = sum(1 for tok in tokens if tok in compact_ocr)
     return hits >= max(1, len(tokens) // 2)
+
+
+def _is_phone_digits_grounded(phone_candidate: str, ocr_digits_blob: str) -> bool:
+    digits = re.sub(r"\D", "", phone_candidate)
+    return len(digits) >= 7 and digits in ocr_digits_blob
 
 
 def _match_evidence_lines(value: str, lines: list[str]) -> list[str]:
@@ -259,8 +266,10 @@ class LLMContactExtractor(StructuredContactExtractor):
             return fallback_result
 
         compact_ocr = _alnum_compact(ocr_result.raw_text or " ".join(layout.lines))
+        ocr_digits_blob = re.sub(r"\D", "", ocr_result.raw_text or " ".join(layout.lines))
         anomalies: list[OCRAnomalyFlag] = []
         evidence: dict[str, list[str]] = {}
+        candidates: dict[str, list[str]] = {}
 
         def keep_grounded_scalar(val: str | None) -> str | None:
             if not val or not val.strip():
@@ -295,7 +304,9 @@ class LLMContactExtractor(StructuredContactExtractor):
         linkedin = keep_grounded_scalar(llm_data.linkedin)
 
         phones = [
-            normalize_phone_spacing(p)[0] for p in keep_grounded_list(llm_data.phones)
+            normalize_phone_spacing(p)[0]
+            for p in keep_grounded_list(llm_data.phones)
+            if _is_phone_digits_grounded(p, ocr_digits_blob)
         ]
         emails = [e.lower() for e in keep_grounded_list(llm_data.emails)]
         websites = keep_grounded_list(llm_data.websites)
@@ -332,6 +343,12 @@ class LLMContactExtractor(StructuredContactExtractor):
                     message=flag.reason,
                 )
             )
+
+        for cand_field, cand_vals in llm_data.ambiguous_candidates.items():
+            norm_key = "job_title" if cand_field == "designation" else cand_field
+            grounded_cands = keep_grounded_list(cand_vals)
+            if len(grounded_cands) >= 2:
+                candidates[norm_key] = grounded_cands[:4]
 
         # Populate grounded evidence per field
         field_values: dict[str, Any] = {
@@ -394,6 +411,7 @@ class LLMContactExtractor(StructuredContactExtractor):
             contact=contact,
             evidence=evidence,
             anomalies=deduped_anomalies,
+            candidates=candidates,
             provider_used=f"llm-{kind}:{model}",
             used_fallback=False,
             layout_mode=layout_label,

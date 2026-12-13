@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 
@@ -11,10 +11,17 @@ import {
   ScreenContainer,
   StatusBadge,
 } from '@/src/components';
-import { COLORS, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
+import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
 import { usePersonalProfile, useProfileMutations } from '@/src/hooks/useProfiles';
 import { ROUTES } from '@/src/navigation/routes';
 import { useAuthStore } from '@/src/store/useAuthStore';
+import type { ProfileVisibility } from '@/src/types/api';
+
+const VISIBILITY_OPTIONS: { value: ProfileVisibility; label: string }[] = [
+  { value: 'private', label: 'Private' },
+  { value: 'connections_only', label: 'Connections Only' },
+  { value: 'public', label: 'Public' },
+];
 
 export function PrivacySettingsScreen() {
   const router = useRouter();
@@ -25,7 +32,9 @@ export function PrivacySettingsScreen() {
   const [deviceConsent, setDeviceConsent] = useState(false);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [analyticsConsent, setAnalyticsConsent] = useState(false);
-  const [defaultPublic, setDefaultPublic] = useState(false);
+  const [defaultVisibility, setDefaultVisibility] =
+    useState<ProfileVisibility>('private');
+  const [isDiscoverable, setIsDiscoverable] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -34,7 +43,8 @@ export function PrivacySettingsScreen() {
       setDeviceConsent(profile.device_contacts_consent);
       setMarketingOptIn(profile.marketing_opt_in);
       setAnalyticsConsent(profile.analytics_consent);
-      setDefaultPublic(profile.profile_visibility_default === 'public');
+      setDefaultVisibility(profile.profile_visibility_default ?? 'private');
+      setIsDiscoverable(Boolean(profile.is_discoverable));
     }
   }, [profile]);
 
@@ -46,7 +56,8 @@ export function PrivacySettingsScreen() {
         device_contacts_consent: deviceConsent,
         marketing_opt_in: marketingOptIn,
         analytics_consent: analyticsConsent,
-        profile_visibility_default: defaultPublic ? 'public' : 'private',
+        profile_visibility_default: defaultVisibility,
+        is_discoverable: isDiscoverable,
       });
       setNotice('Privacy & consent preferences saved.');
     } catch (err) {
@@ -100,14 +111,37 @@ export function PrivacySettingsScreen() {
             <Switch value={deviceConsent} onValueChange={setDeviceConsent} />
           </View>
 
+          <View style={styles.visibilitySection}>
+            <Text style={styles.rowTitle}>Default New Business Card Visibility</Text>
+            <Text style={styles.rowSub}>
+              Choose whether new cards default to Private, Connections Only, or Public
+            </Text>
+            <View style={styles.pillRow}>
+              {VISIBILITY_OPTIONS.map((option) => {
+                const active = defaultVisibility === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    onPress={() => setDefaultVisibility(option.value)}
+                    style={[styles.pill, active && styles.pillActive]}
+                  >
+                    <Text style={[styles.pillText, active && styles.pillTextActive]}>
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
           <View style={styles.row}>
             <View style={styles.rowText}>
-              <Text style={styles.rowTitle}>Default New Business Cards Public</Text>
+              <Text style={styles.rowTitle}>Allow Professional Discoverability</Text>
               <Text style={styles.rowSub}>
-                Keep disabled to keep new digital cards private by default
+                Account-level opt-in for appearing in the Discover directory on public cards
               </Text>
             </View>
-            <Switch value={defaultPublic} onValueChange={setDefaultPublic} />
+            <Switch value={isDiscoverable} onValueChange={setIsDiscoverable} />
           </View>
 
           <View style={styles.row}>
@@ -175,6 +209,36 @@ const styles = StyleSheet.create({
   rowSub: {
     ...TYPOGRAPHY.caption,
     color: COLORS.textSecondary,
+  },
+  visibilitySection: {
+    gap: SPACING.xs,
+    paddingVertical: SPACING.xs,
+  },
+  pillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 4,
+  },
+  pill: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADII.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: COLORS.surface,
+  },
+  pillActive: {
+    backgroundColor: COLORS.navy900,
+    borderColor: COLORS.navy900,
+  },
+  pillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+  },
+  pillTextActive: {
+    color: COLORS.textInverse,
   },
   successText: {
     ...TYPOGRAPHY.caption,

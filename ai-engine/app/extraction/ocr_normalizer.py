@@ -80,6 +80,8 @@ class LayoutOrderedOCR:
     layout_annotated_lines: list[str]
     multi_column_detected: bool
     block_confidences: list[float] = field(default_factory=list)
+    line_heights: list[float] = field(default_factory=list)
+    line_y_ratios: list[float] = field(default_factory=list)
 
 
 def order_lines_with_layout(ocr_result: OCRResult) -> LayoutOrderedOCR:
@@ -101,10 +103,21 @@ def order_lines_with_layout(ocr_result: OCRResult) -> LayoutOrderedOCR:
             for blk in ocr_result.blocks
             if blk.text.strip()
         ] or [f"[line] {ln}" for ln in lines]
+        heights = [
+            round(blk.bounding_box[3] - blk.bounding_box[1], 1)
+            if blk.bounding_box
+            else 0.0
+            for blk in ocr_result.blocks
+            if blk.text.strip()
+        ] or [0.0 for _ in lines]
+        y_ratios = [round(i / max(1, len(lines)), 2) for i in range(len(lines))]
         return LayoutOrderedOCR(
             lines=lines,
             layout_annotated_lines=annotated,
             multi_column_detected=False,
+            block_confidences=[blk.confidence for blk in ocr_result.blocks if blk.text.strip()],
+            line_heights=heights,
+            line_y_ratios=y_ratios,
         )
 
     min_x = min(box[0] for _, box in blocks_with_boxes)
@@ -156,15 +169,19 @@ def order_lines_with_layout(ocr_result: OCRResult) -> LayoutOrderedOCR:
         ordered = [(b, box, "C") for b, box in ordered_raw]
 
     lines = [blk.text.strip() for blk, _, _ in ordered]
+    heights = [round(max(1.0, box[3] - box[1]), 1) for _, box, _ in ordered]
+    y_ratios = [round((box[1] - min_y) / span_y, 2) for _, box, _ in ordered]
     annotated = [
-        f"[col={col} y={(box[1] - min_y) / span_y:.2f} conf={blk.confidence:.2f}] {blk.text.strip()}"
-        for blk, box, col in ordered
+        f"[col={col} y={y_ratios[i]:.2f} h={heights[i]:.0f} conf={blk.confidence:.2f}] {blk.text.strip()}"
+        for i, (blk, box, col) in enumerate(ordered)
     ]
     return LayoutOrderedOCR(
         lines=lines,
         layout_annotated_lines=annotated,
         multi_column_detected=is_multi_column,
         block_confidences=[blk.confidence for blk, _, _ in ordered],
+        line_heights=heights,
+        line_y_ratios=y_ratios,
     )
 
 

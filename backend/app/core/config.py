@@ -45,8 +45,8 @@ class Settings(BaseSettings):
     app_public_url: str = "http://localhost:3000"
     mobile_redirect_url: str = "smartconnect://auth/callback"
 
-    # Downstream AI Engine
-    ai_engine_url: str = "http://localhost:8001"
+    # Downstream AI Engine (use explicit IPv4 loopback on Windows to avoid IPv6 localhost resolution delay)
+    ai_engine_url: str = "http://127.0.0.1:8001"
 
     @field_validator("cors_origins", mode="before")
     @classmethod

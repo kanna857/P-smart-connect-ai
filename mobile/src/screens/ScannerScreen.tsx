@@ -15,7 +15,10 @@ import {
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
 import { useCardScans, useProcessCardScan, useUploadCardScan } from '@/src/hooks/useScans';
 import { ROUTES } from '@/src/navigation/routes';
-import { tryOnDeviceOcr } from '@/src/services/onDeviceOcr';
+import {
+  isOnDeviceOcrAvailable,
+  tryOnDeviceOcr,
+} from '@/src/services/onDeviceOcr';
 import { useAuthStore } from '@/src/store/useAuthStore';
 import type { CapturedCardSide, CardSide, ScannedCardRecord } from '@/src/types/api';
 import {
@@ -34,8 +37,16 @@ export function ScannerScreen() {
   const [cameraSide, setCameraSide] = useState<CardSide | null>(null);
   const [frontSide, setFrontSide] = useState<CapturedCardSide | null>(null);
   const [backSide, setBackSide] = useState<CapturedCardSide | null>(null);
+  type ProcessingStage = 'idle' | 'ocr_processing' | 'ai_extracting' | 'ready' | 'failed';
   const [scanError, setScanError] = useState<string | null>(null);
+  const [extractionError, setExtractionError] = useState<string | null>(null);
+  const [processingStage, setProcessingStage] = useState<ProcessingStage>('idle');
+  const [ocrEngineLabel, setOcrEngineLabel] = useState<string>(
+    'Server RapidOCR fallback'
+  );
+  const [isRunningExtraction, setIsRunningExtraction] = useState(false);
   const [uploadedRecord, setUploadedRecord] = useState<ScannedCardRecord | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
 
   const preparedScan = useMemo(
     () => (frontSide ? buildPreparedCardScan(frontSide, backSide) : null),
@@ -103,10 +114,16 @@ export function ScannerScreen() {
   const handleUploadPreparedScan = async () => {
     if (!preparedScan) return;
     setScanError(null);
+    setUploadProgress(0);
     try {
-      const record = await uploadMutation.mutateAsync(preparedScan);
+      const record = await uploadMutation.mutateAsync({
+        scan: preparedScan,
+        onUploadProgress: (pct) => setUploadProgress(pct),
+      });
+      setUploadProgress(null);
       setUploadedRecord(record);
     } catch (err) {
+      setUploadProgress(null);
       setScanError(
         err instanceof Error ? err.message : 'Unable to upload scanned card images.'
       );
@@ -118,27 +135,66 @@ export function ScannerScreen() {
     setBackSide(null);
     setUploadedRecord(null);
     setScanError(null);
+    setExtractionError(null);
+    setProcessingStage('idle');
+    setIsRunningExtraction(false);
+    setUploadProgress(null);
   };
 
   const handleRunExtraction = async (scanId: string) => {
+    if (isRunningExtraction) {
+      return;
+    }
     setScanError(null);
+    setExtractionError(null);
+    setIsRunningExtraction(true);
+    setProcessingStage('ocr_processing');
+
+    let stageTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const frontOcr = frontSide ? await tryOnDeviceOcr(frontSide.uri) : null;
-      const backOcr = backSide ? await tryOnDeviceOcr(backSide.uri) : null;
+      const hasOnDeviceOcr = isOnDeviceOcrAvailable();
+      setOcrEngineLabel(
+        hasOnDeviceOcr ? 'On-device ML Kit' : 'Server RapidOCR fallback'
+      );
+
+      const frontOcr =
+        hasOnDeviceOcr && frontSide ? await tryOnDeviceOcr(frontSide.uri) : null;
+      const backOcr =
+        hasOnDeviceOcr && backSide ? await tryOnDeviceOcr(backSide.uri) : null;
+      const resolvedProvider =
+        frontOcr?.provider ?? backOcr?.provider ?? 'server-rapidocr';
+
+      if (resolvedProvider === 'server-rapidocr') {
+        setOcrEngineLabel('Server RapidOCR fallback');
+      }
+
+      stageTimer = setTimeout(() => {
+        setProcessingStage((current) =>
+          current === 'ocr_processing' ? 'ai_extracting' : current
+        );
+      }, 1200);
+
       await processMutation.mutateAsync({
         scanId,
         payload: {
           front_ocr_lines: frontOcr?.lines ?? null,
           back_ocr_lines: backOcr?.lines ?? null,
-          client_ocr_provider: frontOcr?.provider ?? backOcr?.provider ?? 'on-device-mlkit',
+          client_ocr_provider: resolvedProvider,
         },
       });
+
+      setProcessingStage('ready');
       router.push(ROUTES.SCAN_RESULT(scanId));
     } catch (err) {
-      setScanError(
+      setProcessingStage('failed');
+      setExtractionError(
         err instanceof Error ? err.message : 'Unable to extract contact fields.'
       );
-      router.push(ROUTES.SCAN_RESULT(scanId));
+    } finally {
+      if (stageTimer) {
+        clearTimeout(stageTimer);
+      }
+      setIsRunningExtraction(false);
     }
   };
 
@@ -254,6 +310,15 @@ export function ScannerScreen() {
         <Card style={styles.errorCard}>
           <Text style={styles.errorTitle}>Scanner Notice</Text>
           <Text style={styles.errorText}>{scanError}</Text>
+          {preparedScan && session && !uploadedRecord ? (
+            <Button
+              title="Retry Upload"
+              onPress={() => void handleUploadPreparedScan()}
+              variant="outline"
+              loading={uploadMutation.isPending}
+              icon={<Ionicons name="refresh-outline" size={16} color={COLORS.navy900} />}
+            />
+          ) : null}
         </Card>
       ) : null}
 
@@ -282,10 +347,86 @@ export function ScannerScreen() {
                 Bucket: {uploadedRecord.storage_bucket} • Status:{' '}
                 {uploadedRecord.processing_status}
               </Text>
+              <View
+                style={{
+                  gap: 6,
+                  padding: 10,
+                  borderRadius: 10,
+                  backgroundColor: 'rgba(15, 23, 42, 0.45)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(148, 163, 184, 0.25)',
+                }}
+              >
+                <Text style={{ color: '#86EFAC', fontSize: 12, fontWeight: '600' }}>
+                  1. Upload completed
+                </Text>
+                <Text
+                  style={{
+                    color:
+                      processingStage === 'ocr_processing'
+                        ? COLORS.textInverse
+                        : processingStage === 'ai_extracting' ||
+                            processingStage === 'ready'
+                          ? '#86EFAC'
+                          : '#CBD5E1',
+                    fontSize: 12,
+                    fontWeight: processingStage === 'ocr_processing' ? '700' : '500',
+                  }}
+                >
+                  2. OCR processing ({ocrEngineLabel})
+                </Text>
+                <Text
+                  style={{
+                    color:
+                      processingStage === 'ai_extracting'
+                        ? COLORS.textInverse
+                        : processingStage === 'ready'
+                          ? '#86EFAC'
+                          : '#CBD5E1',
+                    fontSize: 12,
+                    fontWeight: processingStage === 'ai_extracting' ? '700' : '500',
+                  }}
+                >
+                  3. AI contact extraction
+                </Text>
+                <Text
+                  style={{
+                    color:
+                      processingStage === 'ready'
+                        ? '#86EFAC'
+                        : processingStage === 'failed'
+                          ? '#FCA5A5'
+                          : '#CBD5E1',
+                    fontSize: 12,
+                    fontWeight:
+                      processingStage === 'ready' || processingStage === 'failed'
+                        ? '700'
+                        : '500',
+                  }}
+                >
+                  {processingStage === 'failed'
+                    ? '4. Extraction failed — retry below'
+                    : '4. Extraction ready for review'}
+                </Text>
+              </View>
+              {extractionError ? (
+                <Text style={{ color: '#FCA5A5', fontSize: 12, lineHeight: 17 }}>
+                  {extractionError}
+                </Text>
+              ) : null}
               <Button
-                title="Run OCR & Preview Extraction"
+                title={
+                  processingStage === 'failed'
+                    ? 'Retry OCR Extraction'
+                    : isRunningExtraction
+                      ? processingStage === 'ai_extracting'
+                        ? 'Extracting Contact Fields...'
+                        : 'Running OCR...'
+                      : 'Run OCR & Preview Extraction'
+                }
                 onPress={() => void handleRunExtraction(uploadedRecord.id)}
-                loading={processMutation.isPending}
+                loading={isRunningExtraction || processMutation.isPending}
+                disabled={isRunningExtraction || processMutation.isPending}
                 icon={<Ionicons name="sparkles-outline" size={18} color={COLORS.textInverse} />}
               />
               <Button
@@ -297,6 +438,21 @@ export function ScannerScreen() {
             </View>
           ) : session ? (
             <View style={styles.summaryActions}>
+              {uploadMutation.isPending && uploadProgress !== null ? (
+                <View style={styles.progressBox}>
+                  <Text style={styles.progressText}>
+                    Uploading card images... {uploadProgress}%
+                  </Text>
+                  <View style={styles.progressTrack}>
+                    <View
+                      style={[
+                        styles.progressFill,
+                        { width: `${Math.max(5, uploadProgress)}%` },
+                      ]}
+                    />
+                  </View>
+                </View>
+              ) : null}
               <Button
                 title="Upload Scan to Secure Storage"
                 onPress={() => void handleUploadPreparedScan()}
@@ -482,6 +638,30 @@ const styles = StyleSheet.create({
   },
   summaryActions: {
     gap: SPACING.sm,
+  },
+  progressBox: {
+    gap: 6,
+    padding: SPACING.sm,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.blueSoft,
+    borderWidth: 1,
+    borderColor: COLORS.blueBorder,
+  },
+  progressText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: COLORS.navy900,
+  },
+  progressTrack: {
+    height: 6,
+    borderRadius: RADII.pill,
+    backgroundColor: COLORS.border,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: COLORS.blue600,
+    borderRadius: RADII.pill,
   },
   uploadedBox: {
     backgroundColor: COLORS.successSoft,

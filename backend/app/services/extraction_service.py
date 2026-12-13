@@ -47,8 +47,12 @@ def _split_name_parts(full_name: str | None) -> tuple[str | None, str | None]:
 def _safe_error_summary(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"AI engine returned HTTP {exc.response.status_code}."
+    if isinstance(exc, httpx.TimeoutException):
+        return "AI engine OCR processing timed out under load. Please tap Retry."
+    if isinstance(exc, httpx.ConnectError):
+        return "AI engine failed to connect on port 8001. Verify the AI engine is running and tap Retry."
     if isinstance(exc, httpx.RequestError):
-        return "AI engine request timed out or failed to connect."
+        return f"AI engine connection error ({type(exc).__name__})."
     if isinstance(exc, AppError):
         return exc.message
     return "Card OCR extraction failed unexpectedly."
@@ -102,7 +106,8 @@ class ExtractionService:
 
     def _call_ai_engine(self, payload: dict[str, Any]) -> dict[str, Any]:
         endpoint = f"{self._settings.ai_engine_url.rstrip('/')}/api/v1/extract"
-        response = httpx.post(endpoint, json=payload, timeout=30.0)
+        timeout = httpx.Timeout(connect=5.0, read=120.0, write=30.0, pool=10.0)
+        response = httpx.post(endpoint, json=payload, timeout=timeout)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or "contact" not in data:

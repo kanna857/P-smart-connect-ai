@@ -6,6 +6,14 @@ export const ROUTES = {
   FORGOT_PASSWORD: '/(auth)/forgot-password',
   ONBOARDING: '/onboarding',
   TABS_HOME: '/(tabs)',
+  TABS_DISCOVER: '/(tabs)/discover',
+  DISCOVER_PROFILE: (profileId: string) =>
+    ({ pathname: '/discover/[profileId]', params: { profileId } }) as const,
+  MY_CONNECTIONS: '/connections',
+  INCOMING_REQUESTS: '/connections/incoming',
+  OUTGOING_REQUESTS: '/connections/outgoing',
+  CONNECTION_DETAIL: (connectionId: string) =>
+    ({ pathname: '/connections/[connectionId]', params: { connectionId } }) as const,
   TABS_SCANNER: '/(tabs)/scanner',
   TABS_CONTACTS: '/(tabs)/contacts',
   CONTACT_DETAIL: (contactId: string) =>

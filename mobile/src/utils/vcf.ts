@@ -49,7 +49,9 @@ export function buildVcfContent(
       : escapeVcf(profile.company_name);
     lines.push(`ORG:${org}`);
   }
-  if (showCompany && profile.office_location) {
+  const showLocation =
+    !respectPrivacy || !isFull(profile) || (profile.show_location ?? true);
+  if (showLocation && profile.office_location) {
     lines.push(`ADR;TYPE=WORK:;;${escapeVcf(profile.office_location)};;;;`);
   }
   if (profile.job_title) {

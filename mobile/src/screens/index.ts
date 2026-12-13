@@ -1,11 +1,17 @@
 export { AssistantScreen } from './AssistantScreen';
 export { BusinessProfilesScreen } from './BusinessProfilesScreen';
+export { ConnectionDetailScreen } from './ConnectionDetailScreen';
 export { ContactDetailScreen } from './ContactDetailScreen';
 export { ContactsScreen } from './ContactsScreen';
+export { DiscoverProfileDetailScreen } from './DiscoverProfileDetailScreen';
+export { DiscoverScreen } from './DiscoverScreen';
 export { ForgotPasswordScreen } from './ForgotPasswordScreen';
 export { HomeScreen } from './HomeScreen';
+export { IncomingRequestsScreen } from './IncomingRequestsScreen';
 export { LoginScreen } from './LoginScreen';
+export { MyConnectionsScreen } from './MyConnectionsScreen';
 export { OnboardingScreen } from './OnboardingScreen';
+export { OutgoingRequestsScreen } from './OutgoingRequestsScreen';
 export { PersonalProfileScreen } from './PersonalProfileScreen';
 export { PrivacySettingsScreen } from './PrivacySettingsScreen';
 export { ProfileScreen } from './ProfileScreen';

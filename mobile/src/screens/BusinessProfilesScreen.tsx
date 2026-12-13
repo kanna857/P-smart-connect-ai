@@ -51,6 +51,12 @@ const EMPTY_FORM: BusinessProfileInput = {
   is_default: true,
   public_slug: '',
   is_public: false,
+  visibility_scope: 'private',
+  is_discoverable: false,
+  headline: '',
+  industry: '',
+  skills: [],
+  experience_summary: '',
   card_theme: 'navy',
   accent_color: '#2563EB',
   layout_style: 'modern',
@@ -63,6 +69,9 @@ const EMPTY_FORM: BusinessProfileInput = {
   show_linkedin: true,
   show_bio: true,
   show_company: true,
+  show_location: true,
+  show_skills: true,
+  show_experience: true,
   allow_vcf_download: true,
 };
 
@@ -78,9 +87,12 @@ export function BusinessProfilesScreen() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [skillsDraft, setSkillsDraft] = useState('');
+
   const openNew = () => {
     setEditingId(null);
     setForm({ ...EMPTY_FORM, is_default: !(profiles && profiles.length > 0) });
+    setSkillsDraft('');
     setFormError(null);
     setFeedback(null);
     setShowEditor(true);
@@ -103,6 +115,12 @@ export function BusinessProfilesScreen() {
       is_default: profile.is_default,
       public_slug: profile.public_slug ?? '',
       is_public: profile.is_public,
+      visibility_scope: profile.visibility_scope ?? (profile.is_public ? 'public' : 'private'),
+      is_discoverable: profile.is_discoverable ?? false,
+      headline: profile.headline ?? '',
+      industry: profile.industry ?? '',
+      skills: profile.skills ?? [],
+      experience_summary: profile.experience_summary ?? '',
       card_theme: profile.card_theme,
       accent_color: profile.accent_color,
       layout_style: profile.layout_style,
@@ -115,8 +133,12 @@ export function BusinessProfilesScreen() {
       show_linkedin: profile.show_linkedin,
       show_bio: profile.show_bio,
       show_company: profile.show_company,
+      show_location: profile.show_location ?? true,
+      show_skills: profile.show_skills ?? true,
+      show_experience: profile.show_experience ?? true,
       allow_vcf_download: profile.allow_vcf_download,
     });
+    setSkillsDraft((profile.skills ?? []).join(', '));
     setFormError(null);
     setFeedback(null);
     setShowEditor(true);
@@ -130,19 +152,30 @@ export function BusinessProfilesScreen() {
       return;
     }
     const cleanSlug = form.public_slug?.trim().toLowerCase() || null;
-    if (form.is_public && !cleanSlug) {
-      setFormError('Set a public URL slug before making this card public.');
+    const effectiveScope = form.visibility_scope ?? (form.is_public ? 'public' : 'private');
+    const isPublicScope = effectiveScope === 'public';
+    if ((isPublicScope || form.is_discoverable) && !cleanSlug) {
+      setFormError('Set a public URL slug before making this card public or discoverable.');
       return;
     }
+
+    const parsedSkills = skillsDraft
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
 
     const payload: BusinessProfileInput = {
       ...form,
       profile_label: form.profile_label.trim() || 'Primary',
       display_name: form.display_name.trim(),
+      headline: form.headline?.trim() || null,
       job_title: form.job_title?.trim() || null,
       company_name: form.company_name?.trim() || null,
       department: form.department?.trim() || null,
       office_location: form.office_location?.trim() || null,
+      industry: form.industry?.trim() || null,
+      skills: parsedSkills,
+      experience_summary: form.experience_summary?.trim() || null,
       work_email: form.work_email?.trim() || null,
       work_phone: form.work_phone?.trim() || null,
       website_url: form.website_url?.trim() || null,
@@ -151,6 +184,9 @@ export function BusinessProfilesScreen() {
       brand_tagline: form.brand_tagline?.trim() || null,
       logo_url: form.logo_url?.trim() || null,
       public_slug: cleanSlug,
+      visibility_scope: effectiveScope,
+      is_public: isPublicScope,
+      is_discoverable: isPublicScope ? Boolean(form.is_discoverable) : false,
     };
 
     try {
@@ -330,6 +366,31 @@ export function BusinessProfilesScreen() {
               placeholder="Short professional tagline"
               multiline
             />
+            <TextField
+              label="Professional Headline"
+              value={form.headline ?? ''}
+              onChangeText={(v) => setForm((f) => ({ ...f, headline: v }))}
+              placeholder="e.g. Cloud Security & AI Architecture Leader"
+            />
+            <TextField
+              label="Industry"
+              value={form.industry ?? ''}
+              onChangeText={(v) => setForm((f) => ({ ...f, industry: v }))}
+              placeholder="e.g. FinTech, Enterprise SaaS, Robotics"
+            />
+            <TextField
+              label="Professional Skills (comma-separated)"
+              value={skillsDraft}
+              onChangeText={setSkillsDraft}
+              placeholder="e.g. TypeScript, FastAPI, AI Systems"
+            />
+            <TextField
+              label="Experience Summary"
+              value={form.experience_summary ?? ''}
+              onChangeText={(v) => setForm((f) => ({ ...f, experience_summary: v }))}
+              placeholder="10+ years building distributed enterprise platforms"
+              multiline
+            />
           </Card>
 
           <Card style={styles.formCard}>
@@ -434,12 +495,43 @@ export function BusinessProfilesScreen() {
           </Card>
 
           <Card style={styles.formCard}>
-            <Text style={styles.sectionTitle}>Public Profile & Privacy Controls</Text>
+            <Text style={styles.sectionTitle}>Visibility, Discovery &amp; Privacy Controls</Text>
+            <Text style={styles.subLabel}>Profile Visibility Scope</Text>
+            <View style={styles.chipRow}>
+              {(['private', 'connections_only', 'public'] as const).map((scope) => {
+                const active = (form.visibility_scope ?? 'private') === scope;
+                return (
+                  <Pressable
+                    key={scope}
+                    onPress={() =>
+                      setForm((f) => ({
+                        ...f,
+                        visibility_scope: scope,
+                        is_public: scope === 'public',
+                        is_discoverable: scope === 'public' ? f.is_discoverable : false,
+                      }))
+                    }
+                    style={[styles.chip, active && styles.chipActive]}
+                  >
+                    <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                      {scope.replace('_', ' ')}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
             <View style={styles.switchRow}>
-              <Text style={styles.switchLabel}>Publish Public Profile</Text>
+              <Text style={styles.switchLabel}>Allow Professional Discovery</Text>
               <Switch
-                value={form.is_public}
-                onValueChange={(v) => setForm((f) => ({ ...f, is_public: v }))}
+                value={Boolean(form.is_discoverable && form.is_public)}
+                onValueChange={(v) =>
+                  setForm((f) => ({
+                    ...f,
+                    is_discoverable: v,
+                    is_public: v ? true : f.is_public,
+                    visibility_scope: v ? 'public' : (f.visibility_scope ?? 'private'),
+                  }))
+                }
               />
             </View>
             <TextField
@@ -473,10 +565,26 @@ export function BusinessProfilesScreen() {
               />
             </View>
             <View style={styles.switchRow}>
-              <Text style={styles.switchLabel}>Show Company & Location</Text>
+              <Text style={styles.switchLabel}>Show Company</Text>
               <Switch
                 value={form.show_company}
                 onValueChange={(v) => setForm((f) => ({ ...f, show_company: v }))}
+              />
+            </View>
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>Show Office Location</Text>
+              <Switch
+                value={form.show_location ?? true}
+                onValueChange={(v) => setForm((f) => ({ ...f, show_location: v }))}
+              />
+            </View>
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>Show Skills &amp; Experience</Text>
+              <Switch
+                value={Boolean(form.show_skills ?? true) && Boolean(form.show_experience ?? true)}
+                onValueChange={(v) =>
+                  setForm((f) => ({ ...f, show_skills: v, show_experience: v }))
+                }
               />
             </View>
             <View style={styles.switchRow}>

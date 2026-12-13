@@ -14,9 +14,10 @@ from app.contracts import (
 
 
 def score_to_level(score: float) -> ConfidenceLevel:
-    if score >= 0.80:
+    """Phase 3.5.1 calibrated confidence bands: High 90-100%, Medium 70-89%, Low <70%."""
+    if score >= 0.90:
         return "high"
-    if score >= 0.50:
+    if score >= 0.70:
         return "medium"
     return "low"
 
@@ -83,6 +84,7 @@ class EvidenceConfidenceScorer(ConfidenceScorer):
         is_blurry: bool = False,
         anomaly_fields: set[str] | None = None,
         confirmation_reasons: dict[str, str] | None = None,
+        candidates_map: dict[str, list[str]] | None = None,
         used_llm: bool = False,
     ) -> ConfidenceReport:
         all_blocks = [block for ocr in ocr_results for block in ocr.blocks]
@@ -99,6 +101,7 @@ class EvidenceConfidenceScorer(ConfidenceScorer):
         conflict_map = {c.field: c for c in (conflicts or [])}
         anomaly_set = set(anomaly_fields or set())
         reasons_map = dict(confirmation_reasons or {})
+        cands_map = dict(candidates_map or {})
 
         def block_conf_for_evidence(lines: list[str]) -> float:
             if not lines or not all_blocks:
@@ -181,6 +184,9 @@ class EvidenceConfidenceScorer(ConfidenceScorer):
                 raw_score = min(raw_score, 0.65)
 
             clamped = round(max(0.05, min(1.0, raw_score)), 3)
+            level = score_to_level(clamped)
+            if level == "low" and field_name in ("full_name", "company", "phones", "address"):
+                needs_confirm = True
             side = (source_sides or {}).get(
                 field_name,
                 (source_sides or {}).get("full_name", "front")
@@ -208,18 +214,21 @@ class EvidenceConfidenceScorer(ConfidenceScorer):
                 confirm_reason = conflict_map[field_name].reason
             elif not confirm_reason and v_msgs:
                 confirm_reason = v_msgs[0]
+            elif not confirm_reason and level == "low":
+                confirm_reason = "Below 70% confidence — please verify against the card image."
 
             field_scores[field_name] = clamped
             fields_detail[field_name] = FieldConfidenceDetail(
                 value=val,
                 score=clamped,
-                level=score_to_level(clamped),
+                level=level,
                 evidence=ev_lines[:5],
                 source_side=side,  # type: ignore[arg-type]
                 validation_status=v_status,  # type: ignore[arg-type]
                 validation_message=v_message,
                 needs_confirmation=needs_confirm,
                 confirmation_reason=confirm_reason,
+                candidates=cands_map.get(field_name, [])[:4],
             )
 
         core_weights = [

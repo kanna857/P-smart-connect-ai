@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
 
 import { Button, Card, ScreenContainer, StatusBadge } from '@/src/components';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '@/src/constants/theme';
@@ -78,6 +78,12 @@ export function ProfileScreen() {
           onPress={() => router.push(ROUTES.BUSINESS_PROFILES)}
           variant="primary"
           icon={<Ionicons name="card-outline" size={18} color={COLORS.textInverse} />}
+        />
+        <Button
+          title="My Network & Requests"
+          onPress={() => router.push(ROUTES.MY_CONNECTIONS as unknown as Href)}
+          variant="outline"
+          icon={<Ionicons name="git-network-outline" size={18} color={COLORS.navy900} />}
         />
         <Button
           title="Privacy & Consent Settings"

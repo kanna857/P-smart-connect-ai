@@ -1,12 +1,20 @@
-"""Pydantic schemas for personal profiles, onboarding, and privacy settings."""
+"""Pydantic schemas for personal profiles, onboarding, networking & privacy settings."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 OnboardingStep = Literal["welcome", "profile", "business_card", "privacy", "completed"]
-ProfileVisibility = Literal["private", "public"]
+ProfileVisibility = Literal["private", "connections_only", "public"]
+
+_DEFAULT_NOTIFICATION_PREFS: dict[str, bool] = {
+    "connection_requests": True,
+    "connection_accepted": True,
+    "connection_rejected": False,
+    "connection_removed": True,
+    "profile_activity": True,
+}
 
 
 class PersonalProfileResponse(BaseModel):
@@ -16,6 +24,11 @@ class PersonalProfileResponse(BaseModel):
     avatar_url: str | None = None
     phone: str | None = None
     bio: str | None = None
+    headline: str | None = None
+    industry: str | None = None
+    location: str | None = None
+    skills: list[str] = Field(default_factory=list)
+    experience: list[dict[str, Any]] = Field(default_factory=list)
     locale: str = "en"
     timezone: str = "UTC"
     device_contacts_consent: bool = False
@@ -26,6 +39,10 @@ class PersonalProfileResponse(BaseModel):
     marketing_opt_in: bool = False
     analytics_consent: bool = False
     profile_visibility_default: ProfileVisibility = "private"
+    is_discoverable: bool = False
+    notification_preferences: dict[str, bool] = Field(
+        default_factory=lambda: dict(_DEFAULT_NOTIFICATION_PREFS)
+    )
     created_at: datetime
     updated_at: datetime
 
@@ -35,8 +52,14 @@ class PersonalProfileUpdateRequest(BaseModel):
     avatar_url: str | None = Field(default=None, max_length=500)
     phone: str | None = Field(default=None, max_length=40)
     bio: str | None = Field(default=None, max_length=500)
+    headline: str | None = Field(default=None, max_length=160)
+    industry: str | None = Field(default=None, max_length=100)
+    location: str | None = Field(default=None, max_length=160)
+    skills: list[str] | None = None
+    experience: list[dict[str, Any]] | None = None
     locale: str | None = Field(default=None, min_length=2, max_length=16)
     timezone: str | None = Field(default=None, min_length=2, max_length=64)
+    is_discoverable: bool | None = None
 
 
 class OnboardingUpdateRequest(BaseModel):
@@ -52,3 +75,5 @@ class PrivacySettingsUpdateRequest(BaseModel):
     marketing_opt_in: bool | None = None
     analytics_consent: bool | None = None
     profile_visibility_default: ProfileVisibility | None = None
+    is_discoverable: bool | None = None
+    notification_preferences: dict[str, bool] | None = None

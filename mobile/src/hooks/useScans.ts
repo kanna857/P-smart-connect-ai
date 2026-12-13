@@ -63,7 +63,14 @@ export function useSignedCardImageUrl(scanId: string, side: CardSide, enabled = 
 export function useUploadCardScan() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (scan: PreparedCardScan) => scanService.uploadScan(scan),
+    mutationFn: (
+      input:
+        | PreparedCardScan
+        | { scan: PreparedCardScan; onUploadProgress?: (percent: number) => void }
+    ) =>
+      'scan' in input
+        ? scanService.uploadScan(input.scan, input.onUploadProgress)
+        : scanService.uploadScan(input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['scans'] });
     },
