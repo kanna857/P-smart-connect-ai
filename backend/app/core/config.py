@@ -54,24 +54,33 @@ class Settings(BaseSettings):
             return [str(origin).strip() for origin in value if str(origin).strip()]
         return []
 
-    @property
-    def has_database_url(self) -> bool:
-        """Return True if a non-placeholder database URL is configured."""
-        if not self.database_url:
+    @staticmethod
+    def _is_real_secret(secret: SecretStr | None) -> bool:
+        if not secret:
             return False
-        raw = self.database_url.get_secret_value().strip()
+        raw = secret.get_secret_value().strip()
         if not raw:
             return False
-        placeholders = ("your-db-password", "your-project-id", "placeholder")
+        placeholders = ("placeholder", "your-supabase", "your-db-password", "your-project-id")
         return not any(token in raw for token in placeholders)
 
     @property
+    def has_database_url(self) -> bool:
+        """Return True if a non-placeholder database URL is configured."""
+        return self._is_real_secret(self.database_url)
+
+    @property
     def has_supabase_config(self) -> bool:
-        """Return True if Supabase URL and keys appear configured."""
+        """Return True if non-placeholder Supabase URL and anon key are configured."""
         url = self.supabase_url.strip()
         if not url or "your-project-id" in url:
             return False
-        return bool(self.supabase_anon_key and self.supabase_anon_key.get_secret_value().strip())
+        return self._is_real_secret(self.supabase_anon_key)
+
+    @property
+    def has_supabase_service_role(self) -> bool:
+        """Return True if a non-placeholder Supabase service role key is configured."""
+        return self.has_supabase_config and self._is_real_secret(self.supabase_service_role_key)
 
     def get_public_config(self) -> dict[str, Any]:
         """Return strictly non-secret configuration safe for public inspection."""

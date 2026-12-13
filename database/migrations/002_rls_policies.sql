@@ -33,17 +33,14 @@ REVOKE ALL ON public.scan_history FROM anon;
 
 -- -----------------------------------------------------------------------------
 -- 1. users policies
+-- Note: UPDATE/INSERT/DELETE on public.users are intentionally NOT granted to
+-- authenticated clients so users cannot self-escalate `role` or `account_status`.
+-- User-editable fields live in public.user_profiles.
 -- -----------------------------------------------------------------------------
 CREATE POLICY "users_select_own"
     ON public.users FOR SELECT
     TO authenticated
     USING (id = auth.uid());
-
-CREATE POLICY "users_update_own"
-    ON public.users FOR UPDATE
-    TO authenticated
-    USING (id = auth.uid())
-    WITH CHECK (id = auth.uid());
 
 -- -----------------------------------------------------------------------------
 -- 2. user_profiles policies
@@ -128,13 +125,25 @@ CREATE POLICY "extracted_contacts_select_own"
 CREATE POLICY "extracted_contacts_insert_own"
     ON public.extracted_contacts FOR INSERT
     TO authenticated
-    WITH CHECK (user_id = auth.uid());
+    WITH CHECK (
+        user_id = auth.uid()
+        AND EXISTS (
+            SELECT 1 FROM public.scanned_cards sc
+            WHERE sc.id = scanned_card_id AND sc.user_id = auth.uid()
+        )
+    );
 
 CREATE POLICY "extracted_contacts_update_own"
     ON public.extracted_contacts FOR UPDATE
     TO authenticated
     USING (user_id = auth.uid())
-    WITH CHECK (user_id = auth.uid());
+    WITH CHECK (
+        user_id = auth.uid()
+        AND EXISTS (
+            SELECT 1 FROM public.scanned_cards sc
+            WHERE sc.id = scanned_card_id AND sc.user_id = auth.uid()
+        )
+    );
 
 CREATE POLICY "extracted_contacts_delete_own"
     ON public.extracted_contacts FOR DELETE
@@ -152,13 +161,31 @@ CREATE POLICY "saved_contacts_select_own"
 CREATE POLICY "saved_contacts_insert_own"
     ON public.saved_contacts FOR INSERT
     TO authenticated
-    WITH CHECK (user_id = auth.uid());
+    WITH CHECK (
+        user_id = auth.uid()
+        AND (
+            extracted_contact_id IS NULL
+            OR EXISTS (
+                SELECT 1 FROM public.extracted_contacts ec
+                WHERE ec.id = extracted_contact_id AND ec.user_id = auth.uid()
+            )
+        )
+    );
 
 CREATE POLICY "saved_contacts_update_own"
     ON public.saved_contacts FOR UPDATE
     TO authenticated
     USING (user_id = auth.uid())
-    WITH CHECK (user_id = auth.uid());
+    WITH CHECK (
+        user_id = auth.uid()
+        AND (
+            extracted_contact_id IS NULL
+            OR EXISTS (
+                SELECT 1 FROM public.extracted_contacts ec
+                WHERE ec.id = extracted_contact_id AND ec.user_id = auth.uid()
+            )
+        )
+    );
 
 CREATE POLICY "saved_contacts_delete_own"
     ON public.saved_contacts FOR DELETE
@@ -176,4 +203,10 @@ CREATE POLICY "scan_history_select_own"
 CREATE POLICY "scan_history_insert_own"
     ON public.scan_history FOR INSERT
     TO authenticated
-    WITH CHECK (user_id = auth.uid());
+    WITH CHECK (
+        user_id = auth.uid()
+        AND EXISTS (
+            SELECT 1 FROM public.scanned_cards sc
+            WHERE sc.id = scanned_card_id AND sc.user_id = auth.uid()
+        )
+    );

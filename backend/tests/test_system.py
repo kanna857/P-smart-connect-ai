@@ -58,6 +58,17 @@ def test_config_endpoint_excludes_secrets() -> None:
     data = response.json()
     assert data["app_name"] == "SmartConnect AI API"
     assert data["integrations"]["database_configured"] is False
+    assert data["integrations"]["supabase_configured"] is False
+
+
+def test_placeholder_supabase_keys_not_treated_as_configured() -> None:
+    settings = Settings(
+        supabase_url="https://demo-project.supabase.co",
+        supabase_anon_key="your-supabase-anon-key-placeholder",
+        supabase_service_role_key="your-supabase-service-role-key-placeholder",
+    )
+    assert settings.has_supabase_config is False
+    assert settings.has_supabase_service_role is False
 
 
 def test_swagger_and_openapi_available() -> None:

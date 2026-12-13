@@ -5,10 +5,11 @@
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- Shared updated_at trigger function
+-- Shared updated_at trigger function (pinned search_path for Supabase Security Advisor)
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
     NEW.updated_at = NOW();
@@ -21,7 +22,7 @@ $$;
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.users (
     id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-    email TEXT NOT NULL UNIQUE,
+    email TEXT UNIQUE,
     account_status TEXT NOT NULL DEFAULT 'active'
         CHECK (account_status IN ('active', 'suspended', 'deleted')),
     role TEXT NOT NULL DEFAULT 'user'
@@ -64,7 +65,7 @@ SET search_path = public
 AS $$
 BEGIN
     INSERT INTO public.users (id, email)
-    VALUES (NEW.id, COALESCE(NEW.email, ''))
+    VALUES (NEW.id, NULLIF(NEW.email, ''))
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.user_profiles (user_id, full_name)
@@ -235,3 +236,14 @@ CREATE INDEX IF NOT EXISTS idx_scan_history_card_id
 CREATE TRIGGER trg_scan_history_updated_at
     BEFORE UPDATE ON public.scan_history
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- Backfill any pre-existing auth.users rows created before this migration ran
+INSERT INTO public.users (id, email)
+SELECT id, NULLIF(email, '')
+FROM auth.users
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.user_profiles (user_id, full_name)
+SELECT id, raw_user_meta_data ->> 'full_name'
+FROM auth.users
+ON CONFLICT (user_id) DO NOTHING;

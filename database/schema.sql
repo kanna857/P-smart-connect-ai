@@ -8,6 +8,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
     NEW.updated_at = NOW();
@@ -18,7 +19,7 @@ $$;
 -- 1. users
 CREATE TABLE IF NOT EXISTS public.users (
     id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-    email TEXT NOT NULL UNIQUE,
+    email TEXT UNIQUE,
     account_status TEXT NOT NULL DEFAULT 'active'
         CHECK (account_status IN ('active', 'suspended', 'deleted')),
     role TEXT NOT NULL DEFAULT 'user'
@@ -56,7 +57,7 @@ SET search_path = public
 AS $$
 BEGIN
     INSERT INTO public.users (id, email)
-    VALUES (NEW.id, COALESCE(NEW.email, ''))
+    VALUES (NEW.id, NULLIF(NEW.email, ''))
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.user_profiles (user_id, full_name)
@@ -218,6 +219,16 @@ CREATE TRIGGER trg_scan_history_updated_at
     BEFORE UPDATE ON public.scan_history
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+INSERT INTO public.users (id, email)
+SELECT id, NULLIF(email, '')
+FROM auth.users
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.user_profiles (user_id, full_name)
+SELECT id, raw_user_meta_data ->> 'full_name'
+FROM auth.users
+ON CONFLICT (user_id) DO NOTHING;
+
 -- Row Level Security (RLS)
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
@@ -244,7 +255,6 @@ REVOKE ALL ON public.saved_contacts FROM anon;
 REVOKE ALL ON public.scan_history FROM anon;
 
 CREATE POLICY "users_select_own" ON public.users FOR SELECT TO authenticated USING (id = auth.uid());
-CREATE POLICY "users_update_own" ON public.users FOR UPDATE TO authenticated USING (id = auth.uid()) WITH CHECK (id = auth.uid());
 
 CREATE POLICY "user_profiles_select_own" ON public.user_profiles FOR SELECT TO authenticated USING (user_id = auth.uid());
 CREATE POLICY "user_profiles_insert_own" ON public.user_profiles FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid());
@@ -262,14 +272,14 @@ CREATE POLICY "scanned_cards_update_own" ON public.scanned_cards FOR UPDATE TO a
 CREATE POLICY "scanned_cards_delete_own" ON public.scanned_cards FOR DELETE TO authenticated USING (user_id = auth.uid());
 
 CREATE POLICY "extracted_contacts_select_own" ON public.extracted_contacts FOR SELECT TO authenticated USING (user_id = auth.uid());
-CREATE POLICY "extracted_contacts_insert_own" ON public.extracted_contacts FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid());
-CREATE POLICY "extracted_contacts_update_own" ON public.extracted_contacts FOR UPDATE TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
+CREATE POLICY "extracted_contacts_insert_own" ON public.extracted_contacts FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid() AND EXISTS (SELECT 1 FROM public.scanned_cards sc WHERE sc.id = scanned_card_id AND sc.user_id = auth.uid()));
+CREATE POLICY "extracted_contacts_update_own" ON public.extracted_contacts FOR UPDATE TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid() AND EXISTS (SELECT 1 FROM public.scanned_cards sc WHERE sc.id = scanned_card_id AND sc.user_id = auth.uid()));
 CREATE POLICY "extracted_contacts_delete_own" ON public.extracted_contacts FOR DELETE TO authenticated USING (user_id = auth.uid());
 
 CREATE POLICY "saved_contacts_select_own" ON public.saved_contacts FOR SELECT TO authenticated USING (user_id = auth.uid());
-CREATE POLICY "saved_contacts_insert_own" ON public.saved_contacts FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid());
-CREATE POLICY "saved_contacts_update_own" ON public.saved_contacts FOR UPDATE TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
+CREATE POLICY "saved_contacts_insert_own" ON public.saved_contacts FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid() AND (extracted_contact_id IS NULL OR EXISTS (SELECT 1 FROM public.extracted_contacts ec WHERE ec.id = extracted_contact_id AND ec.user_id = auth.uid())));
+CREATE POLICY "saved_contacts_update_own" ON public.saved_contacts FOR UPDATE TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid() AND (extracted_contact_id IS NULL OR EXISTS (SELECT 1 FROM public.extracted_contacts ec WHERE ec.id = extracted_contact_id AND ec.user_id = auth.uid())));
 CREATE POLICY "saved_contacts_delete_own" ON public.saved_contacts FOR DELETE TO authenticated USING (user_id = auth.uid());
 
 CREATE POLICY "scan_history_select_own" ON public.scan_history FOR SELECT TO authenticated USING (user_id = auth.uid());
-CREATE POLICY "scan_history_insert_own" ON public.scan_history FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid());
+CREATE POLICY "scan_history_insert_own" ON public.scan_history FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid() AND EXISTS (SELECT 1 FROM public.scanned_cards sc WHERE sc.id = scanned_card_id AND sc.user_id = auth.uid()));
